@@ -220,11 +220,12 @@ const INVO = {
           <textarea id="ivT" rows="3" placeholder="дата - сумма, по строке на часть: 15.12 - 500. Пусто — стандартный срок">${esc(isStd ? '' : INVO.text(pl0))}</textarea>
           <div id="ivP"></div></div>
         <div class="ivfull">
-          <label class="f"><span class="ivh" style="margin:0">Бонусы<span class="spacer"></span>${[['🎁 товар', 'Товар: '], ['💵 деньги', 'Деньги бонусом: $'], ['📘 книжки', 'Сервисные книжки × ']].map(([t, v]) => `<button class="btn gray sm" data-badd="${esc(v)}" type="button">+ ${t}</button>`).join('')}</span><textarea id="ivB" rows="3" placeholder="по строке: товар × кол-во, деньги, сервисные книжки…">${esc(bonus0)}</textarea></label>
-          <label class="f"><span class="ivh" style="margin:0">Акция / другие условия</span><textarea id="ivC" rows="3" placeholder="например: акция «2+1», доставка за наш счёт">${esc(x.cond || '')}</textarea></label>
+          <label class="f"><span class="ivh" style="margin:0">Скидка / особые условия <small style="text-transform:none;letter-spacing:0;font-weight:400">— % пишется в поле «Скидка» выше</small></span><textarea id="ivC" rows="3" placeholder="например: Liman ATF — $20 за шт., Golden Booster 5W-30 — $30 за шт.">${esc(x.cond || '')}</textarea></label>
+          <div><button class="btn gray" id="ivPromoAdd" type="button" ${String(bonus0).trim() ? 'hidden' : ''}>+ Акция и бонусы</button>
+          <label class="f" id="ivPromo" ${String(bonus0).trim() ? '' : 'hidden'}><span class="ivh" style="margin:0">Акция и бонусы<span class="spacer"></span>${[['🏷 акция', 'Акция: '], ['🎁 товар', 'Товар: '], ['💵 деньги', 'Деньги бонусом: $'], ['📘 книжки', 'Сервисные книжки × ']].map(([t, v]) => `<button class="btn gray sm" data-badd="${esc(v)}" type="button">+ ${t}</button>`).join('')}</span><textarea id="ivB" rows="3" placeholder="по строке: акция 10+1, товар × кол-во, деньги, сервисные книжки… Пусто — в договоре блока не будет">${esc(bonus0)}</textarea></label></div>
         </div>
       </div>
-      <div class="bar" style="margin-top:12px;flex-wrap:wrap;gap:8px"><label style="display:flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" id="ivS" ${INVO.isSpec(r) || x.bonusInv ? 'checked' : ''}> Спецпредложение — договор</label><span class="spacer"></span><button class="btn gray" id="ivX" type="button">Отмена</button><button class="btn" id="ivOk" type="button">Сохранить</button><button class="btn" id="ivPr" type="button">Сохранить и 🖨 договор</button></div>`);
+      <div class="bar" style="margin-top:12px;flex-wrap:wrap;gap:8px"><label style="display:flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" id="ivS" ${INVO.isSpec(r) || x.bonusInv ? 'checked' : ''}> Разовый договор (спецпредложение)</label><span class="spacer"></span><button class="btn gray" id="ivX" type="button">Отмена</button><button class="btn" id="ivOk" type="button">Сохранить</button><button class="btn" id="ivPr" type="button">Сохранить и 🖨 договор</button></div>`);
     m.el.classList.add('wide');
     // the agent's region comes from the accounts a moment later: fill it in unless the field was already changed
     const cityAuto = () => INVO.cityOf({ ...r, x: { ...x, city: '' } }), C = $('#ivCity', m.el);
@@ -237,6 +238,7 @@ const INVO = {
     };
     $('#ivBi', m.el).onchange = biView; biView();
     $('#ivSum', m.el).oninput = () => { $('#ivSum0', m.el).innerHTML = Math.abs(S() - s0) > 0.005 ? `в LINKO ${INVO.money2(s0)} · <a href="#" id="ivSumR">вернуть</a>` : `в LINKO ${INVO.money2(s0)}`; const a = $('#ivSumR', m.el); if (a) a.onclick = e => { e.preventDefault(); $('#ivSum', m.el).value = s0; $('#ivSum', m.el).oninput(); }; pv(); };
+    $('#ivPromoAdd', m.el).onclick = () => { $('#ivPromoAdd', m.el).hidden = true; $('#ivPromo', m.el).hidden = false; $('#ivB', m.el).focus(); };
     m.el.querySelectorAll('[data-badd]').forEach(b => b.onclick = e => { e.preventDefault(); const B = $('#ivB', m.el); B.value = (B.value.trim() ? B.value.replace(/\s+$/, '') + '\n' : '') + b.dataset.badd; B.focus(); B.setSelectionRange(B.value.length, B.value.length); });
     const pv = () => {
       if (!T.value.trim()) { $('#ivP', m.el).innerHTML = `<span class="mut">Стандартный: ${INVO.stdPlan(r.d, S()).map(p => UI.dm(p.d) + ' · ' + INVO.money(p.s)).join(', ')}</span>`; $('#ivOk', m.el).disabled = $('#ivPr', m.el).disabled = false; return; }
@@ -274,86 +276,71 @@ const INVO = {
   // 190 × 138 mm: two on one sheet (a copy for the client and one for us, or two different contracts). A contract that would not fit
   // is shrunk (nothing is cut). It can be printed, saved as a picture (PNG) and sent to Telegram.
   HALF: 521, // px: 138 mm
-  css: () => `.cdoc{box-sizing:border-box;width:190mm;background:#fff!important;color:#111!important;font:11px/1.4 Arial,Helvetica,sans-serif;position:relative;overflow:hidden;text-align:left;border-radius:0;box-shadow:none}
+  css: () => `.cdoc{box-sizing:border-box;width:190mm;background:#fff!important;color:#111!important;font:11px/1.35 Arial,Helvetica,sans-serif;position:relative;overflow:hidden;text-align:left;border-radius:0;box-shadow:none}
 .cdoc *{box-sizing:border-box;color:#111;background:transparent;text-shadow:none}
 .cdoc .d-fit{padding:4mm 6mm 3mm}
-.cdoc .d-top{display:flex;justify-content:space-between;align-items:flex-end;gap:10px;border-bottom:2px solid #111;padding:0 0 3px;margin:0 0 4px}
-.cdoc .d-co{font-size:20px;font-weight:700;letter-spacing:1.5px;line-height:1}
-.cdoc .d-co small{display:block;font-size:9px;font-weight:400;letter-spacing:.3px;color:#555;margin-top:3px}
-.cdoc .d-ttl{text-align:right}
-.cdoc .d-h1{font-size:15px;font-weight:700;letter-spacing:.6px;line-height:1.1}
-.cdoc .d-sub{font-size:10.5px;color:#444;margin-top:2px}
-.cdoc .d-in{margin:0 0 2px;font-size:10.5px}
-.cdoc .d-h2{font-size:9.5px;font-weight:700;margin:5px 0 2px;text-transform:uppercase;letter-spacing:.8px;color:#555}
-.cdoc .d-grid{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid #999;border-radius:2px}
-.cdoc .d-c{padding:2px 7px 3px;border-left:1px solid #ccc;min-width:0}
-.cdoc .d-c:first-child{border-left:0}
-.cdoc .d-c.w2{grid-column:span 2}
-.cdoc .d-l{display:block;font-size:8.5px;text-transform:uppercase;letter-spacing:.4px;color:#666;margin-bottom:1px}
-.cdoc .d-v{font-size:12px;font-weight:700;overflow-wrap:anywhere}
-.cdoc .d-v.n{font-weight:400;font-size:11.5px}
-.cdoc .d-v.big{font-size:15px}
-.cdoc .d-bon{border:1px solid #999;border-top:0;padding:2px 7px 3px}
-.cdoc .d-bl{font-size:10.5px;line-height:1.38;white-space:pre-line;overflow-wrap:anywhere}
-.cdoc .d-bl.c2{column-count:2;column-gap:14px;column-rule:1px solid #ddd}
-.cdoc .d-bl.c3{column-count:3;column-gap:12px;column-rule:1px solid #ddd}
-.cdoc .d-it{font-size:9.5px;line-height:1.3}
-.cdoc .d-bh{font-size:10px;font-weight:700;margin:1px 0}
-.cdoc .d-v small{display:block;font-size:8.5px;font-weight:400;color:#666}
-.cdoc table{width:100%;border-collapse:collapse;border:0;border-radius:0;box-shadow:none;overflow:visible;background:#fff;margin:0}
-.cdoc table tr>th,.cdoc table tr>td{border:0;border-bottom:1px solid #ccc;padding:2px 7px;vertical-align:middle;text-align:left;font-weight:normal;font-family:Arial,Helvetica,sans-serif;font-size:11px;line-height:1.35;color:#111;white-space:nowrap;position:static;background:#fff;height:auto}
-.cdoc table tr>th{font-size:8.5px;text-transform:uppercase;letter-spacing:.4px;color:#555;font-weight:700;background:#f2f2f2;border-bottom:1px solid #999}
-.cdoc .d-sch{display:flex;gap:12px;align-items:flex-start}
-.cdoc .d-sch table{flex:1;border:1px solid #999}
-.cdoc .d-sch tr>*:nth-child(3){text-align:right}
-.cdoc .d-sch tr>*:first-child{width:24px;text-align:center;color:#555}
-.cdoc .d-sch tr>*:nth-child(4){width:34%}
-.cdoc .d-sch tr.d-tot>td{font-weight:700;background:#f2f2f2;border-bottom:0;border-top:1px solid #999;font-size:12px}
-.cdoc .d-ft{margin:4px 0 0;font-size:10.5px;color:#333}
-.cdoc .d-sgs{display:flex;gap:18px;margin-top:2px}
-.cdoc .d-who{flex:1;min-width:0}
-.cdoc .d-sl{height:10mm;border-bottom:1px solid #111}
-.cdoc .d-who b{display:inline;font-size:10.5px}
-.cdoc .d-who span{float:right;font-size:8.5px;color:#666;margin-top:2px}
-.cdoc .d-who{padding-top:1px}`,
+.cdoc .d-hd{text-align:center;margin:0 0 5px}
+.cdoc .d-hd>.d-co{display:inline-block;background:#111;color:#fff;font-size:10px;font-weight:700;letter-spacing:4px;padding:1px 8px 1px 12px;border-radius:2px;line-height:1.4}
+.cdoc .d-h1{font-size:17px;font-weight:800;letter-spacing:.5px;margin-top:2px;line-height:1.1}
+.cdoc .d-sub{font-size:10.5px;color:#444}
+.cdoc .d-l{display:block;font-size:8px;text-transform:uppercase;letter-spacing:.4px;color:#666}
+.cdoc .d-v{font-size:11.5px;font-weight:700;overflow-wrap:anywhere}
+.cdoc .d-v.n{font-weight:400}
+.cdoc .d-top{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;border:1px solid #888;border-radius:6px;overflow:hidden;margin:0 0 4px}
+.cdoc .d-top>div{padding:2px 8px 3px;min-width:0}
+.cdoc .d-top>div+div{border-left:1px solid #bbb}
+.cdoc .d-top>.d-pay{background:#111;border-left:0;text-align:right;padding:2px 10px}
+.cdoc .d-pay .d-l{color:#ddd}
+.cdoc .d-pay .d-v{color:#fff;font-size:16px;white-space:nowrap}
+.cdoc .d-pay small{display:block;font-size:8px;font-weight:400;color:#ccc}
+.cdoc table{width:100%;border-collapse:separate;border-spacing:0;border:1px solid #888;border-radius:6px;overflow:hidden;box-shadow:none;background:#fff;margin:0}
+.cdoc table tr>th,.cdoc table tr>td{border:0;border-bottom:1px solid #e6e6e6;padding:1px 7px;vertical-align:middle;text-align:left;font-weight:normal;font-family:Arial,Helvetica,sans-serif;font-size:10.5px;line-height:1.35;color:#111;white-space:nowrap;position:static;background:#fff;height:auto}
+.cdoc table tr>th{font-size:8px;text-transform:uppercase;letter-spacing:.4px;color:#333;font-weight:700;background:#ececec;border-bottom:1px solid #888}
+.cdoc table tr>*+*{border-left:1px solid #d0d0d0}
+.cdoc table tr>.r{text-align:right}
+.cdoc .d-gd tr>td:first-child{white-space:normal;overflow-wrap:anywhere;width:100%}
+.cdoc .d-gd tbody tr:nth-child(even)>td{background:#f7f7f7}
+.cdoc .d-gd tr.d-s2>td{font-weight:700;background:#ececec!important}
+.cdoc .d-gd tr.d-tot>td{background:#111!important;color:#fff;font-weight:700;font-size:11.5px;border-bottom:0;border-left-color:#555}
+.cdoc .d-tiles{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:6px;margin-top:5px}
+.cdoc .d-tile{border:1px solid #888;border-radius:6px;padding:2px 8px 3px;min-width:0}
+.cdoc .d-tile.full{grid-column:1/-1;border-style:dashed;border-color:#555}
+.cdoc .d-tile .d-v{font-size:10.5px}
+.cdoc .d-h2{font-size:8.5px;font-weight:700;text-transform:uppercase;letter-spacing:.8px;color:#555;margin:4px 0 2px}
+.cdoc .d-pays{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px}
+.cdoc .d-pt{border:1px solid #888;border-radius:6px;overflow:hidden;font-size:9.5px;line-height:1.25;min-width:0}
+.cdoc .d-pt .d-n{display:block;background:#ececec;border-bottom:1px solid #d0d0d0;padding:1px 6px;font-size:8px;color:#333}
+.cdoc .d-pt .d-dt{display:block;padding:1px 6px 0}
+.cdoc .d-pt b{display:block;font-size:10.5px;padding:0 6px}
+.cdoc .d-pt .d-mk{border-top:1px dotted #999;margin:2px 6px 0;padding:1px 0 2px;font-size:7.5px;color:#666}
+.cdoc .d-ft{margin:4px 0 0;font-size:10px;color:#333}
+.cdoc .d-sgs{display:flex;gap:18px;margin-top:1px}
+.cdoc .d-who{flex:1;min-width:0;padding-top:1px}
+.cdoc .d-sl{height:8mm;border-bottom:1px solid #111}
+.cdoc .d-who b{display:inline;font-size:10px}
+.cdoc .d-who span{float:right;font-size:8px;color:#666;margin-top:2px}`,
   doc(r) {
-    const F = INVO.cfg().form, x = r.x || {}, pl = INVO.planOf(r), tot = pl.reduce((a, p) => a + p.s, 0);
-    const bonus = String(x.bonus ?? r.bonusItems.join('\n')).trim(), disc = Math.round((x.disc ?? r.disc) * 10) / 10, sg = (F.signers || []).filter(Boolean);
-    const city = INVO.cityOf(r);
+    const F = INVO.cfg().form, x = r.x || {}, pl = INVO.planOf(r), m2 = INVO.money2, s0 = r.s0 ?? r.s, sg = (F.signers || []).filter(Boolean);
+    const disc = Math.round((x.disc ?? r.disc) * 10) / 10, cond = String(x.cond || '').trim(), city = INVO.cityOf(r), num = v => String(v).replace('.', ',');
     const term = pl.length === 1 ? `${UI.dateRu(pl[0].d)}${pl[0].d === r.d ? ' (сразу)' : ` (${INVO.days(r.d, pl[0].d)} дн.)`}` : `${pl.length} платежей, до ${UI.dateRu(pl.at(-1).d)}`;
-    const bLines = bonus ? bonus.split('\n').map(t => t.trim()).filter(Boolean) : [];
-    // the goods of the invoice and of its free bonus invoice: short lines in 1–3 columns, so the contract stays on half a sheet
-    const s0 = r.s0 ?? r.s, its = l => `${l.product} × ${INVO.qty(l)}`, cols = n => (n > 10 ? ' c3' : n > 4 ? ' c2' : '');
-    const goods = INVO.lines(r.id).filter(l => !l.bonus).map(its);
-    const bi = x.bonusInv ? INVO.find(x.bonusInv) || { id: x.bonusInv } : null, bGoods = bi ? INVO.lines(bi.id).map(its) : [];
-    // the schedule: one table, or two side by side when there are many parts
-    const head = '<thead><tr><th>№</th><th>Дата оплаты</th><th>Сумма</th><th>Отметка об оплате</th></tr></thead>';
-    const trs = (list, from) => list.map((p, i) => `<tr><td>${from + i + 1}</td><td>${UI.dateRu(p.d)}</td><td>${INVO.money2(p.s)}</td><td></td></tr>`).join('');
-    const totRow = `<tr class="d-tot"><td></td><td>Итого</td><td>${INVO.money2(tot)}</td><td></td></tr>`;
-    const half = Math.ceil(pl.length / 2);
-    const sched = pl.length > 6 ? `<div class="d-sch"><table class="noxg">${head}<tbody>${trs(pl.slice(0, half), 0)}</tbody></table><table class="noxg">${head}<tbody>${trs(pl.slice(half), half)}${totRow}</tbody></table></div>`
-      : `<div class="d-sch"><table class="noxg">${head}<tbody>${trs(pl, 0)}${totRow}</tbody></table></div>`;
+    // the goods: what, the price, how many, the sum; the last row is the sum to pay
+    const goods = INVO.lines(r.id).filter(l => !l.bonus), gTot = Math.round(goods.reduce((a, l) => a + l.sum, 0) * 100) / 100, gQty = Math.round(goods.reduce((a, l) => a + INVO.qty(l), 0) * 100) / 100;
+    const diff = Math.abs(gTot - r.s) > 0.005;
+    const table = goods.length ? `<table class="noxg d-gd"><thead><tr><th>Товар</th><th class="r">Цена</th><th class="r">Кол-во</th><th class="r">Сумма</th></tr></thead><tbody>${goods.map(l => { const n = INVO.qty(l); return `<tr><td>${esc(l.product)}</td><td class="r">${n ? m2(l.sum / n) : '—'}</td><td class="r">${num(n)}</td><td class="r">${m2(l.sum)}</td></tr>`; }).join('')}
+      ${diff ? `<tr class="d-s2"><td>Итого по накладной</td><td></td><td class="r">${num(gQty)}</td><td class="r">${m2(gTot)}</td></tr><tr class="d-tot"><td>ИТОГО К ОПЛАТЕ</td><td></td><td></td><td class="r">${m2(r.s)}</td></tr>` : `<tr class="d-tot"><td>ИТОГО К ОПЛАТЕ</td><td></td><td class="r">${num(gQty)}</td><td class="r">${m2(r.s)}</td></tr>`}</tbody></table>` : '';
+    // the promotion and bonuses: one block, only when there is something in it
+    const bLines = String(x.bonus ?? r.bonusItems.join('\n')).split('\n').map(t => t.trim()).filter(Boolean);
+    const bi = x.bonusInv ? INVO.find(x.bonusInv) || { id: x.bonusInv } : null, bGoods = bi ? INVO.lines(bi.id).map(l => `${l.product} × ${num(INVO.qty(l))}`) : [];
+    const promo = [bi ? `<b>Накладная № ${esc(bi.id)}${bi.d ? ' от ' + UI.dateRu(bi.d) : ''} — бесплатно${bi.s0 ? ` (по накладной ${m2(bi.s0)})` : ''}</b>${bGoods.length ? ': ' + bGoods.map(esc).join(', ') : ''}` : '', bLines.map(esc).join(' · ')].filter(Boolean).join('<br>');
+    const dtx = [disc > 0.05 ? `${num(disc)}% от прайса` : '', esc(cond)].filter(Boolean).join(' · ') || 'без скидки';
     return `<section class="cdoc no-xg"><div class="d-fit">
-      <div class="d-top"><div class="d-co">${esc(F.company || '')}<small>Поставщик</small></div>
-        <div class="d-ttl"><div class="d-h1">ДОГОВОР-СПЕЦПРЕДЛОЖЕНИЕ № ${esc(r.id)}</div><div class="d-sub">к накладной № ${esc(r.id)} от ${UI.dateRu(r.d)}${city ? ' · г. ' + esc(city) : ''}</div></div></div>
-      <div class="d-in"><b>${esc(F.company || '')}</b> (Поставщик) и <b>${esc(r.client)}</b> (Покупатель) заключили разовый договор об особых условиях поставки по накладной № ${esc(r.id)}.</div>
-      <div class="d-h2">1. Накладная</div>
-      <div class="d-grid">
-        <div class="d-c"><span class="d-l">Покупатель (LINKO)</span><div class="d-v">${esc(r.client)}</div></div>
-        <div class="d-c"><span class="d-l">Агент</span><div class="d-v n">${esc(r.agent || '—')}</div></div>
-        <div class="d-c"><span class="d-l">Накладная</span><div class="d-v n">№ ${esc(r.id)} от ${UI.dateRu(r.d)}</div></div>
-        <div class="d-c"><span class="d-l">Сумма к оплате</span><div class="d-v big">${INVO.money2(r.s)}${Math.abs(s0 - r.s) > 0.005 ? `<small>в накладной ${INVO.money2(s0)}</small>` : ''}</div></div>
-      </div>
-      ${goods.length ? `<div class="d-bon"><span class="d-l">Товары по накладной (${goods.length} поз.)</span><div class="d-bl d-it${cols(goods.length)}">${goods.map(esc).join('\n')}</div></div>` : ''}
-      <div class="d-h2">2. Условия</div>
-      <div class="d-grid">
-        <div class="d-c"><span class="d-l">Скидка</span><div class="d-v">${disc > 0 ? `${String(disc).replace('.', ',')}% от прайса` : 'без скидки'}</div></div>
-        <div class="d-c"><span class="d-l">Срок оплаты</span><div class="d-v">${term}</div></div>
-        <div class="d-c w2"><span class="d-l">Акция / другие условия</span><div class="d-v n">${x.cond ? esc(x.cond) : '—'}</div></div>
-      </div>
-      <div class="d-bon"><span class="d-l">Бонусы</span>${bi ? `<div class="d-bh">Накладная № ${esc(bi.id)}${bi.d ? ' от ' + UI.dateRu(bi.d) : ''} — бесплатно${bi.s0 ? ` (по накладной ${INVO.money2(bi.s0)})` : ''}:</div>${bGoods.length ? `<div class="d-bl d-it${cols(bGoods.length)}">${bGoods.map(esc).join('\n')}</div>` : ''}` : ''}${bLines.length ? `${bi ? '<div class="d-bh">Другие бонусы:</div>' : ''}<div class="d-bl${cols(bLines.length)}">${bLines.map(esc).join('\n')}</div>` : bi ? '' : '<div class="d-bl">—</div>'}</div>
-      <div class="d-h2">3. График оплаты</div>
-      ${sched}
+      <div class="d-hd"><div class="d-co">${esc(F.company || 'MITAL')}</div><div class="d-h1">РАЗОВЫЙ ДОГОВОР № ${esc(r.id)}</div><div class="d-sub">к накладной № ${esc(r.id)} от ${UI.dateRu(r.d)}${city ? ' · г. ' + esc(city) : ''}</div></div>
+      <div class="d-top"><div><span class="d-l">Покупатель</span><div class="d-v">${esc(r.client)}</div></div><div><span class="d-l">Агент</span><div class="d-v n">${esc(r.agent || '—')}</div></div><div class="d-pay"><span class="d-l">Сумма к оплате</span><div class="d-v">${m2(r.s)}</div>${Math.abs(s0 - r.s) > 0.005 ? `<small>в накладной ${m2(s0)}</small>` : ''}</div></div>
+      ${table}
+      <div class="d-tiles"><div class="d-tile"><span class="d-l">Скидка / особые условия</span><div class="d-v">${dtx}</div></div><div class="d-tile"><span class="d-l">Срок оплаты</span><div class="d-v">${term}</div></div>
+        ${promo ? `<div class="d-tile full"><span class="d-l">🎁 Акция и бонусы</span><div class="d-v n">${promo}</div></div>` : ''}</div>
+      <div class="d-h2">График оплаты</div>
+      <div class="d-pays">${pl.map((p, i) => `<div class="d-pt"><span class="d-n">${i + 1}-й платёж</span><span class="d-dt">${UI.dateRu(p.d)}</span><b>${m2(p.s)}</b><div class="d-mk">оплачено ______</div></div>`).join('')}</div>
       <div class="d-ft">Покупатель обязуется оплатить сумму накладной в указанные сроки. Условия договора действуют только для накладной № ${esc(r.id)}.</div>
       <div class="d-sgs">${sg.map(s => `<div class="d-who"><div class="d-sl"></div><span>подпись</span><b>${esc(s)}</b></div>`).join('')}</div>
     </div></section>`;
@@ -376,7 +363,7 @@ const INVO = {
     const sheets = []; for (let i = 0; i < items.length; i += 2) sheets.push(items.slice(i, i + 2));
     const fr = document.createElement('iframe'); fr.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden'; document.body.appendChild(fr);
     const d = fr.contentDocument; d.open();
-    d.write(`<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Договор-спецпредложение</title><style>@page{size:A4;margin:0}*{box-sizing:border-box}html,body{margin:0;background:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+    d.write(`<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Разовый договор</title><style>@page{size:A4;margin:0}*{box-sizing:border-box}html,body{margin:0;background:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}
       .sheet{width:210mm;height:296mm;position:relative;page-break-after:always;break-after:page;overflow:hidden}.sheet:last-child{page-break-after:auto;break-after:auto}
       .half{position:absolute;left:10mm;width:190mm;height:138.5mm;overflow:hidden}.half.h1{top:6mm}.half.h2{top:154.5mm}
       .cut{position:absolute;left:0;right:0;top:148.5mm;height:0;border-top:1px dashed #444}.cut::before{content:"✂";position:absolute;left:4mm;top:-2.6mm;font-size:11px;line-height:1;color:#444;background:#fff;padding:0 1mm}${INVO.css()}</style></head><body>${sheets.map(s => `<div class="sheet">${s.map((h, i) => `<div class="half h${i + 1}">${h}</div>`).join('')}<div class="cut"></div></div>`).join('')}</body></html>`);
@@ -402,11 +389,12 @@ const INVO = {
     if (!rows.length) return toast('Нечего печатать');
     await INVO.loadRegions();
     const canShare = !!(navigator.canShare && navigator.share);
-    const m = modal(`<h3 style="margin:0 0 8px">📄 Договор-спецпредложение</h3>
+    const m = modal(`<h3 style="margin:0 0 8px">📄 Разовый договор</h3>
       <style>${INVO.css()}</style>
       <div class="bar" style="flex-wrap:wrap;gap:8px;margin-bottom:10px"><label class="mut" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="pvTwo"> 2 экземпляра на листе А4 (если нужно два)</label><span class="spacer"></span><button class="btn" id="pvPr" type="button">🖨 Печать</button><button class="btn gray" id="pvX" type="button">Закрыть</button></div>
       <div style="max-height:68vh;overflow:auto">${rows.map((r, i) => `<div style="margin:0 0 14px"><div class="bar" style="flex-wrap:wrap;gap:6px;margin-bottom:6px"><b>№${esc(r.id)} · ${esc(r.client)}</b><span class="spacer"></span>
         <button class="btn gray sm" data-png="${i}" type="button">🖼 Скачать картинкой</button>${canShare ? `<button class="btn gray sm" data-share="${i}" type="button">📤 Отправить (Telegram…)</button>` : ''}<button class="btn gray sm" data-copy="${i}" type="button">📋 Копировать картинку</button></div>
+        ${(() => { const t = Math.round(INVO.planOf(r).reduce((a, p) => a + p.s, 0) * 100) / 100; return Math.abs(t - r.s) > 0.01 ? `<div class="neg" style="margin:0 0 6px;font-size:13px">⚠ График оплаты в сумме ${INVO.money2(t)}, а к оплате ${INVO.money2(r.s)} — откройте «Срок / условия» и пересчитайте график.</div>` : ''; })()}
         <div style="display:inline-block;max-width:100%;overflow:auto;border:1px solid var(--line-2,#ccc)">${INVO.doc(r)}</div></div>`).join('')}</div>
       <p class="mut" style="font-size:12px;margin:6px 0 0">Договор занимает половину листа А4: распечатайте и поставьте подписи. Картинку можно сразу отправить в Telegram.</p>`);
     m.el.classList.add('wide');
@@ -415,7 +403,7 @@ const INVO = {
     $('#pvPr', m.el).onclick = () => INVO.printDocs(docs.map(d => d.outerHTML), $('#pvTwo', m.el).checked);
     const blobOf = async i => { try { return await INVO.png(docs[i]); } catch (e) { toast('Не получилось сделать картинку: ' + (e.message || e) + '. Нажмите «Печать» → «Сохранить как PDF»'); return null; } };
     m.el.querySelectorAll('[data-png]').forEach(b => b.onclick = async () => { const i = +b.dataset.png, bl = await blobOf(i); if (!bl) return; const a = document.createElement('a'); a.href = URL.createObjectURL(bl); a.download = INVO.fileName(rows[i]); document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 20000); toast('Картинка сохранена — отправьте её в Telegram'); });
-    m.el.querySelectorAll('[data-share]').forEach(b => b.onclick = async () => { const i = +b.dataset.share, bl = await blobOf(i); if (!bl) return; const file = new File([bl], INVO.fileName(rows[i]), { type: 'image/png' }); try { if (navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: 'Договор-спецпредложение №' + rows[i].id }); else toast('Это устройство не умеет отправлять файлы — скачайте картинкой'); } catch (e) { if (e.name !== 'AbortError') toast('Не получилось отправить: ' + (e.message || e)); } });
+    m.el.querySelectorAll('[data-share]').forEach(b => b.onclick = async () => { const i = +b.dataset.share, bl = await blobOf(i); if (!bl) return; const file = new File([bl], INVO.fileName(rows[i]), { type: 'image/png' }); try { if (navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: 'Разовый договор №' + rows[i].id }); else toast('Это устройство не умеет отправлять файлы — скачайте картинкой'); } catch (e) { if (e.name !== 'AbortError') toast('Не получилось отправить: ' + (e.message || e)); } });
     m.el.querySelectorAll('[data-copy]').forEach(b => b.onclick = async () => { const bl = await blobOf(+b.dataset.copy); if (!bl) return; try { await navigator.clipboard.write([new ClipboardItem({ 'image/png': bl })]); toast('Картинка скопирована — вставьте в Telegram (Ctrl+V)'); } catch { toast('Браузер не дал скопировать — нажмите «Скачать картинкой»'); } });
   },
   print(rows) { INVO.preview(rows); },
@@ -517,7 +505,7 @@ EXT_PAGES.invo = async el => {
   const ps = $('#ivPrSel', body); if (ps) ps.onclick = () => { const l = all.filter(r => INVO.sel.has(r.id)); if (!l.length) return toast('Отметьте накладные галочкой слева'); INVO.preview(l); };
   const sa = $('#ivStdAll', body); if (sa) sa.onclick = () => { if (!confirm(`Оставить стандартный срок у ${newStd.length} обычных накладных?`)) return; const d = UI.localDate(Date.now()); for (const r of newStd) c.orders[r.id] = { ...(c.orders[r.id] || {}), disc: r.disc, spec: false, ok: d, snap: { c: r.client, a: r.agent, d: r.d, s: r.s } }; INVO.prune(); INST.changed('Стандартный срок подтверждён: ' + newStd.length); re(); };
   const fs = $('#ifSave', body); if (fs) fs.onclick = () => { Object.assign(F, { company: $('#ifC', body).value.trim(), city: $('#ifT', body).value.trim(), cities: $('#ifA', body).value.trim(), std: Number($('#ifS', body).value) || 0, signers: $('#ifG', body).value.split('\n').map(s => s.trim()).filter(Boolean) }); CRMLocal.touch(); toast('Форма сохранена'); re(); };
-  const dm = $('#ifDemo', body); if (dm) dm.onclick = () => { const d = UI.localDate(Date.now()); INVO.preview([{ id: '12345', d, client: 'Пример клиента', agent: 'Агент', s: 1500, disc: 15, bonusItems: ['Сервисная книжка × 10', 'Масло Mitanol 5W-30 4 л × 2'], x: { plan: [{ d: INVO.addMonths(d, 1), s: 750 }, { d: INVO.addMonths(d, 2), s: 750 }], cond: 'акция «2+1»' } }]); };
+  const dm = $('#ifDemo', body); if (dm) dm.onclick = () => { const d = UI.localDate(Date.now()); INVO.preview([{ id: '12345', d, client: 'Пример клиента', agent: 'Агент', s: 1500, disc: 15, bonusItems: ['Акция 2+1: Масло Mitanol 5W-30 4 л × 2', 'Сервисная книжка × 10'], x: { plan: [{ d: INVO.addMonths(d, 1), s: 750 }, { d: INVO.addMonths(d, 2), s: 750 }], cond: 'Mitanol 5W-30 — $20 за шт.' } }]); };
 };
 
 // quick access from the menu (Деньги → Спецпредложения): the «Накладные» page opened right on the special offers tab
