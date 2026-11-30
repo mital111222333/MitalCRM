@@ -7,7 +7,7 @@
 //   3. logic.ts decides per device: a visit opens (standing ≥ 2 min within 100 m of a client), stays, closes, alerts are due;
 //   4. events (field_events, shown by the CRM page «Поле»): entered, 15 / 30 / 45 min, left, outcome. Each device is tied to
 //      the agent's CRM account and his supervisor — a supervisor sees only his own agents. Telegram only if chat_ids are set.
-// Secrets (shared with ai-bot): TG_TOKEN, ALLOWED_USERS (first id = where alerts go while field_config.chat_ids is empty),
+// Telegram: the CRM bot token from workspace_secrets; recipients in field_config.chat_ids (see chatsOf). Secrets:
 // GH_TOKEN (read mitalcrm-data), optional GH_OWNER, GH_REPO. SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY come by themselves.
 // Verify JWT is off: the caller is pg_cron, checked by field_cron_check().
 // deno-lint-ignore-file no-explicit-any
@@ -34,23 +34,36 @@ async function ghRead(path: string, etag?: string): Promise<{ status: number; js
   return { status: 200, json: await r.json(), etag: r.headers.get('ETag') || undefined };
 }
 
-async function tg(method: string, body: Record<string, unknown>): Promise<any> {
-  const t = env('TG_TOKEN'); if (!t) return null;
+// Telegram goes through the CRM's own bot (@Saidbonur_Mital_CRM_bot, token in workspace_secrets.data.tg.token of the owner) —
+// never through the JUMAVOY assistant. sendMessage / editMessageText only: the CRM polls getUpdates itself, no webhook here.
+let crmToken: { owner: string; token: string } | null = null;
+async function botToken(owner: string): Promise<string> {
+  if (crmToken?.owner === owner) return crmToken.token;
+  const { data } = await SB.from('workspace_secrets').select('data').eq('owner_id', owner).maybeSingle();
+  crmToken = { owner, token: String(data?.data?.tg?.token || '').trim() };
+  return crmToken.token;
+}
+async function tg(owner: string, method: string, body: Record<string, unknown>): Promise<any> {
+  const t = await botToken(owner); if (!t) return null;
   try {
     const r = await fetch(`https://api.telegram.org/bot${t}/${method}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(10000) });
     const j = await r.json(); if (!j.ok) console.log('tg', method, r.status, j.description); return j.ok ? j.result : null;
   } catch (e) { console.log('tg', method, mask((e as Error).message)); return null; }
 }
-// Telegram only for chats set explicitly in field_config.chat_ids (empty by default): the alerts live in the CRM (field_events)
-const chatsOf = (cfg: any): string[] => (Array.isArray(cfg.chat_ids) ? cfg.chat_ids.filter(Boolean) : []);
+// field_config.chat_ids: "<chat>" gets every agent; "<chat>@<supervisor uuid>" only the agents of that supervisor.
+// Only «зашёл к клиенту» and «вышел» go to Telegram; 15 / 30 / 45 min alerts stay in the CRM (field_events).
+const chatsOf = (cfg: any, sup: string | null): string[] => (Array.isArray(cfg.chat_ids) ? cfg.chat_ids : [])
+  .map((x: unknown) => String(x || '').trim()).filter(Boolean)
+  .filter((x: string) => { const at = x.indexOf('@'); return at < 0 || (!!sup && x.slice(at + 1) === sup); })
+  .map((x: string) => x.split('@')[0]);
 const plain = (html: string) => html.replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
-async function send(cfg: any, text: string): Promise<Record<string, number>> {
+async function send(cfg: any, sup: string | null, text: string): Promise<Record<string, number>> {
   const ids: Record<string, number> = {};
-  for (const chat of chatsOf(cfg)) { const m = await tg('sendMessage', { chat_id: chat, text, parse_mode: 'HTML', disable_web_page_preview: true }); if (m?.message_id) ids[chat] = m.message_id; }
+  for (const chat of chatsOf(cfg, sup)) { const m = await tg(cfg.owner_id, 'sendMessage', { chat_id: chat, text, parse_mode: 'HTML', disable_web_page_preview: true }); if (m?.message_id) ids[chat] = m.message_id; }
   return ids;
 }
-async function edit(ids: Record<string, number>, text: string) {
-  for (const [chat, id] of Object.entries(ids || {})) await tg('editMessageText', { chat_id: chat, message_id: id, text, parse_mode: 'HTML', disable_web_page_preview: true });
+async function edit(owner: string, ids: Record<string, number>, text: string) {
+  for (const [chat, id] of Object.entries(ids || {})) await tg(owner, 'editMessageText', { chat_id: chat, message_id: id, text, parse_mode: 'HTML', disable_web_page_preview: true });
 }
 
 // GPSWOX get_devices: [{title, items:[{id, name, online, timestamp (UTC s), lat, lng, speed, stop_duration, address}]}] or the flat list of gps-latest.json
@@ -167,13 +180,13 @@ async function tick(cfg: any, now: number) {
       if (s.kind === 'stay' && cur) {
         const patch: any = { last_seen_at: s.last_seen_at };
         if (cur.supervisor_id !== supId || cur.agent_user !== agentUser) Object.assign(patch, { supervisor_id: supId, agent_user: agentUser }), Object.assign(cur, { supervisor_id: supId, agent_user: agentUser });
-        if (s.due.length) { const m = Math.max(...s.due), t = F.msgAlert(who, cur, m, now, s.stale); ev('alert', cur, m, t); await send(cfg, t); patch.alerts = [...new Set([...(cur.alerts || []), ...s.due])]; }
+        if (s.due.length) { const m = Math.max(...s.due), t = F.msgAlert(who, cur, m, now, s.stale); ev('alert', cur, m, t); patch.alerts = [...new Set([...(cur.alerts || []), ...s.due])]; }
         if (Object.keys(patch).length > 1 || patch.last_seen_at !== cur.last_seen_at) await SB.from('field_visits').update(patch).eq('id', cur.id);
       } else if (s.kind === 'close' && cur) {
         const v = { ...cur, ended_at: s.ended_at };
         const out = F.outcomeOf(v, allStops);
         const t = F.msgExit(who, v, out, false, s.lost); ev('exit', v, Math.round((Date.parse(s.ended_at) - Date.parse(cur.started_at)) / F.MIN), t);
-        const ids = await send(cfg, t);
+        const ids = await send(cfg, cur.supervisor_id || supId, t);
         const tgv = { ...(cur.tg || {}), exit: ids, lost: s.lost };
         await SB.from('field_visits').update({ ended_at: s.ended_at, outcome: out, tg: tgv }).eq('id', cur.id);
         Object.assign(cur, { ended_at: s.ended_at, outcome: out, tg: tgv });
@@ -186,13 +199,14 @@ async function tick(cfg: any, now: number) {
         if (error) { console.log('open', error.message); return; }
         visits.push(data); visitId = data.id;
         const t = F.msgEnter(who, data, now, data.planned ? stopIdx(data.place_key) : ''); ev('enter', data, s.due.length ? Math.max(...s.due) : null, t);
-        await send(cfg, t);
+        const enterIds = await send(cfg, supId, t);
+        if (Object.keys(enterIds).length) await SB.from('field_visits').update({ tg: { ...(data.tg || {}), enter: enterIds } }).eq('id', data.id);
         log.push(`${who}: зашёл ${data.place_name}`);
       } else if (s.kind === 'reopen') {
         const v = visits.find(x => x.id === s.id);
         await SB.from('field_visits').update({ ended_at: null, last_seen_at: s.last_seen_at, outcome_final: false }).eq('id', s.id);
         if (v) { v.ended_at = null; v.outcome_final = false; visitId = v.id; }
-        if (v && s.due.length) { const m = Math.max(...s.due), t = F.msgAlert(who, v, m, now, false); ev('alert', v, m, t); await send(cfg, t); await SB.from('field_visits').update({ alerts: [...new Set([...(v.alerts || []), ...s.due])] }).eq('id', s.id); }
+        if (v && s.due.length) { const m = Math.max(...s.due), t = F.msgAlert(who, v, m, now, false); ev('alert', v, m, t); await SB.from('field_visits').update({ alerts: [...new Set([...(v.alerts || []), ...s.due])] }).eq('id', s.id); }
         log.push(`${who}: вернулся ${v?.place_name || s.id}`);
       }
     };
@@ -220,7 +234,7 @@ async function tick(cfg: any, now: number) {
     if (JSON.stringify(out) === JSON.stringify(v.outcome || []) && !final) continue;
     const t = F.msgExit(v.agent_name, v, out, final, !!v.tg?.lost);
     if (out.length && JSON.stringify(out) !== JSON.stringify(v.outcome || [])) ev('outcome', v, null, t);
-    if (v.tg?.exit) await edit(v.tg.exit, t);
+    if (v.tg?.exit) await edit(cfg.owner_id, v.tg.exit, t);
     await SB.from('field_visits').update({ outcome: out, outcome_final: final }).eq('id', v.id);
   }
   if (events.length) { const { error } = await SB.from('field_events').insert(events); if (error) console.log('events', error.message); }
