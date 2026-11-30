@@ -150,10 +150,26 @@ const FIELD = {
 
   initials: n => esc(String(n || '?').split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0]).join('').toUpperCase()),
   // route progress as a small ring with the number beside it (colour is never the only signal)
+  // route progress: a big segmented ring (one segment per client of the LINKO route) with the count inside
   ring(done, plan) {
-    const r = 15, C = 2 * Math.PI * r, f = plan ? Math.min(1, done / plan) : 0;
-    return `<span class="fd-ring" role="img" aria-label="Маршрут LINKO: ${done} из ${plan}"><svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="${r}" class="bg"/><circle cx="20" cy="20" r="${r}" class="fg" stroke-dasharray="${(f * C).toFixed(1)} ${C.toFixed(1)}" transform="rotate(-90 20 20)"/></svg><b>${done}<small>/${plan}</small></b></span>`;
+    const r = 42, C = 2 * Math.PI * r, n = Math.max(1, plan), d = Math.min(done, n), f = d / n, pct = Math.round(f * 100);
+    const id = 'fdg' + (FIELD._rg = (FIELD._rg || 0) + 1);
+    let track, fg;
+    if (n <= 48) { // segments with gaps; done ones lit
+      const gap = Math.min(3, C / n * 0.28), seg = C / n - gap;
+      track = `${seg.toFixed(2)} ${gap.toFixed(2)}`;
+      fg = d ? Array(d).fill(track).join(' ') + ` 0 ${C.toFixed(2)}` : `0 ${C.toFixed(2)}`;
+    } else { track = ''; fg = `${(f * C).toFixed(2)} ${C.toFixed(2)}`; }
+    const tone = f >= 1 ? 'full' : f >= 0.5 ? 'half' : 'low', left = Math.max(0, plan - done);
+    return `<span class="fd-route ${tone}" role="img" aria-label="Маршрут LINKO: ${done} из ${plan} клиентов, ${pct}%">
+      <span class="fd-ring" aria-hidden="true"><svg viewBox="0 0 100 100"><defs><linearGradient id="${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" class="s0"/><stop offset="1" class="s1"/></linearGradient></defs>
+        <circle cx="50" cy="50" r="${r}" class="bg"${track ? ` stroke-dasharray="${track}"` : ''} transform="rotate(-90 50 50)"/>
+        <circle cx="50" cy="50" r="${r}" class="fg" stroke="url(#${id})" stroke-dasharray="${fg}" transform="rotate(-90 50 50)"/></svg>
+        <span class="fd-ring-c"><b>${done}</b><small>из ${plan}</small></span></span>
+      <span class="fd-route-t"><small>Маршрут LINKO</small><b>${pct}<i>%</i></b><span>${left ? `осталось <b>${left}</b> ${FIELD.plural(left, 'клиент', 'клиента', 'клиентов')}` : 'маршрут пройден ✓'}</span>
+        <span class="fd-route-bar"><i style="width:${pct}%"></i></span></span></span>`;
   },
+  plural: (n, a, b, c) => { const m = n % 100, k = n % 10; return m > 10 && m < 20 ? c : k === 1 ? a : k > 1 && k < 5 ? b : c; },
   // the day 07–21 as a thin strip: client visits, other stops, now
   miniLine(r, now) {
     const T0 = 420, T1 = 1260, pos = t => Math.min(100, Math.max(0, (FIELD.minOfDay(t) - T0) / (T1 - T0) * 100));
@@ -179,9 +195,9 @@ const FIELD = {
         <span class="fd-ac-now">${line}</span>
         ${FIELD.miniLine(r, true)}
         <span class="fd-ac-stats">${L.plan ? FIELD.ring(L.done || 0, L.plan) : ''}
-          <span class="fd-st"><b>${g.visits}</b><small>визитов</small></span>
+          <span class="fd-sts"><span class="fd-st"><b>${g.visits}</b><small>визитов</small></span>
           <span class="fd-st"><b>${FIELD.mins(g.at)}</b><small>у клиентов</small></span>
-          <span class="fd-st"><b>${FIELD.wkm(r) != null ? Math.round(FIELD.wkm(r)) : '—'}</b><small>рабочих км</small></span></span>
+          <span class="fd-st"><b>${FIELD.wkm(r) != null ? Math.round(FIELD.wkm(r)) : '—'}</b><small>рабочих км</small></span></span></span>
         <span class="fd-ac-money"><span class="${L.orders ? 'ok' : ''}">заказы <b>${FIELD.money(L.orders)}</b></span><span class="${L.paid ? 'ok' : ''}">оплаты <b>${FIELD.money(L.paid)}</b></span>${L.rejections ? `<span class="bad">отказы <b>${L.rejections}</b></span>` : ''}${g.otherN ? `<span>стоял не у клиентов <b>${FIELD.mins(g.other)}</b></span>` : ''}</span>
         ${last.length ? `<span class="fd-ac-last">${last.map(s => `<span><i class="${FIELD.kind(s)}"></i>${FIELD.hm(s.a)} ${esc(s.name)} · ${FIELD.mins(FIELD.stopMs(s))}</span>`).join('')}</span>` : '<span class="fd-ac-last mut">визитов к клиентам сегодня ещё нет</span>'}
         <span class="fd-ac-more">Подробнее →</span></button>` };
@@ -362,9 +378,19 @@ const FIELD = {
 .fd-ac .fd-timer{font-size:22px;font-weight:700;letter-spacing:.5px}.fd-big{font-size:18px}.fd-big small{font-size:12px;font-weight:400}
 .fd-mini{position:relative;display:block;height:10px;border-radius:5px;background:var(--fill);overflow:hidden}.fd-mini .fd-seg{top:0;bottom:0;border-radius:0}.fd-mini i{position:absolute;top:0;bottom:0;width:2px;background:var(--text)}
 .fd-mini-h{display:flex;justify-content:space-between;font-size:10px;color:var(--text-2,var(--muted));margin-top:-6px}
-.fd-ac-stats{display:flex;align-items:center;gap:14px;flex-wrap:wrap}.fd-st{display:flex;flex-direction:column;line-height:1.15}.fd-st b{font-size:18px;font-variant-numeric:tabular-nums}.fd-st small{font-size:11px;color:var(--text-2,var(--muted))}
-.fd-ring{display:inline-flex;align-items:center;gap:6px}.fd-ring svg{width:40px;height:40px}.fd-ring circle{fill:none;stroke-width:5}.fd-ring .bg{stroke:var(--fill)}.fd-ring .fg{stroke:var(--st-good,#30a46c);stroke-linecap:round}
-.fd-ring b{font-size:18px;font-variant-numeric:tabular-nums;line-height:1}.fd-ring small{font-size:12px;font-weight:400;color:var(--text-2,var(--muted))}
+.fd-ac-stats{display:flex;flex-direction:column;gap:10px}
+.fd-sts{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.fd-st{display:flex;flex-direction:column;line-height:1.15;padding:8px 10px;border-radius:10px;background:var(--fill);min-width:0}.fd-st b{font-size:18px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.fd-st small{font-size:11px;color:var(--text-2,var(--muted))}
+.fd-route{--rc0:#fb923c;--rc1:#f43f5e;display:flex;align-items:center;gap:16px;padding:12px 14px;border-radius:14px;background:radial-gradient(120% 140% at 0% 50%,color-mix(in srgb,var(--rc0) 14%,transparent),transparent 60%),var(--fill);border:1px solid color-mix(in srgb,var(--rc0) 22%,transparent)}
+.fd-route.half{--rc0:#38bdf8;--rc1:#6366f1}.fd-route.full{--rc0:#34d399;--rc1:#059669}
+.fd-ring{position:relative;flex:none;width:104px;height:104px}.fd-ring svg{width:100%;height:100%;display:block;overflow:visible}
+.fd-ring circle{fill:none;stroke-width:8}.fd-ring .bg{stroke:color-mix(in srgb,var(--text) 12%,transparent)}
+.fd-ring .s0{stop-color:var(--rc0)}.fd-ring .s1{stop-color:var(--rc1)}
+.fd-ring-c{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1}
+.fd-ring-c b{font-size:34px;font-weight:800;letter-spacing:-1px;font-variant-numeric:tabular-nums}.fd-ring-c small{margin-top:3px;font-size:12px;font-weight:600;color:var(--text-2,var(--muted))}
+.fd-route-t{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}.fd-route-t>small{font-size:11px;font-weight:600;letter-spacing:.6px;text-transform:uppercase;color:var(--text-2,var(--muted))}
+.fd-route-t>b{font-size:28px;font-weight:800;line-height:1;font-variant-numeric:tabular-nums;color:var(--rc0)}.fd-route-t>b i{font-style:normal;font-size:16px;margin-left:1px;opacity:.8}
+.fd-route-t>span{font-size:13px;color:var(--text-2,var(--muted))}.fd-route-t>span b{color:var(--text)}
+.fd-route-bar{display:block;height:6px;border-radius:3px;background:color-mix(in srgb,var(--text) 12%,transparent);overflow:hidden;margin-top:2px}.fd-route-bar i{display:block;height:100%;border-radius:3px;background:linear-gradient(90deg,var(--rc0),var(--rc1))}
 .fd-ac-money{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:13px;color:var(--text-2,var(--muted))}.fd-ac-money b{color:var(--text);font-variant-numeric:tabular-nums}.fd-ac-money .ok b{color:var(--st-good-text)}.fd-ac-money .bad b{color:var(--st-crit-text)}
 .fd-ac-last{display:flex;flex-direction:column;gap:3px;font-size:12px;border-top:1px solid var(--line);padding-top:8px}.fd-ac-last>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fd-ac-last i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px}.fd-ac-last i.sale{background:var(--st-good)}.fd-ac-last i.client{background:var(--tint)}.fd-ac-last i.rej{background:var(--st-crit)}
