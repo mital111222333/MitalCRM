@@ -242,7 +242,7 @@ const INVO = {
           <label class="f">🎁 Бонусная накладная — бесплатно<select id="ivBi"><option value="">— нет —</option>${cand.map(o => `<option value="${esc(o.id)}" ${o.id === x.bonusInv ? 'selected' : ''}>№${esc(o.id)} от ${UI.dm(o.d)} · ${INVO.money2(o.s0 ?? o.s)}</option>`).join('')}</select><small>${cand.length ? 'вторая накладная по акции станет $0' : 'других накладных этого клиента рядом нет'}</small></label>
         </div>
         <div class="ivcard"><div class="ivh">Что заказал клиент</div>${rows0.length ? `<div class="ivg"><table class="noxg"><thead><tr><th>Товар</th><th class="num">Прайс</th><th class="num">Цена, $</th><th class="num">Кол-во</th><th class="num">Сумма</th></tr></thead>
-            <tbody>${rows0.map((g, i) => `<tr><td>${esc(g.product)}</td><td class="num lp">${INVO.money2(g.list)}</td><td class="num pr"><input type="number" min="0" step="0.01" inputmode="decimal" data-pr="${i}" value="${g.hand ? g.price : ''}" placeholder="${(Math.round(g.auto * 100) / 100).toFixed(2)}" class="${g.hand ? 'hand' : ''}" title="Пусто — цена по прайсу со скидкой; впишите свою цену"></td><td class="num">${String(g.q).replace('.', ',')}</td><td class="num sm" data-sm="${i}">${INVO.money2(g.sum)}</td></tr>`).join('')}</tbody>
+            <tbody>${rows0.map((g, i) => `<tr><td>${esc(g.product)}</td><td class="num lp">${INVO.money2(g.list)}</td><td class="num pr"><input type="number" min="0" step="0.001" inputmode="decimal" data-pr="${i}" value="${g.hand ? g.price : ''}" placeholder="${(Math.round(g.auto * 1000) / 1000).toFixed(3)}" class="${g.hand ? 'hand' : ''}" title="Пусто — цена по прайсу со скидкой; впишите свою цену"></td><td class="num">${String(g.q).replace('.', ',')}</td><td class="num sm" data-sm="${i}">${INVO.money2(g.sum)}</td></tr>`).join('')}</tbody>
             <tfoot><tr><td>Итого · ${rows0.length} поз.</td><td></td><td></td><td class="num">${String(Math.round(rows0.reduce((a, g) => a + g.q, 0) * 100) / 100).replace('.', ',')}</td><td class="num" id="ivGt">${INVO.money2(rows0.reduce((a, g) => a + g.sum, 0))}</td></tr></tfoot></table></div>
             <div class="ivhint">Цена = прайс − скидка %. Впишите свою цену товару — она заменит скидку для него. Итого идёт в «Сумму к оплате».</div>` : `<div class="ivit">${INVO.itemsTable([])}</div>`}<div id="ivBiL"></div></div>
         <div class="ivcard"><div class="ivh">Срок оплаты</div>
@@ -302,7 +302,7 @@ const INVO = {
     const prices = () => Object.fromEntries(PR.filter(i => i.value.trim() !== '').map(i => [rows0[+i.dataset.pr].product, Math.round(Number(i.value) * 10000) / 10000]));
     const recalc = () => {
       const rows = INVO.rowsOf(r, Number(D.value) || 0, prices());
-      rows.forEach((g, i) => { $(`[data-sm="${i}"]`, m.el).textContent = INVO.money2(g.sum); PR[i].placeholder = (Math.round(g.auto * 100) / 100).toFixed(2); PR[i].classList.toggle('hand', g.hand); });
+      rows.forEach((g, i) => { $(`[data-sm="${i}"]`, m.el).textContent = INVO.money2(g.sum); PR[i].placeholder = (Math.round(g.auto * 1000) / 1000).toFixed(3); PR[i].classList.toggle('hand', g.hand); });
       const tot = Math.round(rows.reduce((a, g) => a + g.sum, 0) * 100) / 100;
       $('#ivGt', m.el).textContent = INVO.money2(tot); $('#ivSum', m.el).value = tot; sumView();
     };
