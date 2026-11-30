@@ -6,7 +6,7 @@
 // with everything filled in, signed by you and the others, and kept; «📁 Сдан на хранение» marks that it is in the archive.
 // The schedule goes to the auto-loader with the рассрочка rules (inst-rules.json → orders), which counts what is paid of every
 // invoice (payments close the oldest invoices first) and sends the reminders: the day before, on the day, and every day overdue.
-// Stored in the synced state: ext.inst.orders = { [invoice id]: { plan?: [{d, s}], days?, disc?, bonus?, cond?, spec?, ok?, stored?,
+// Stored in the synced state: ext.inst.orders = { [invoice id]: { plan?: [{d, s}], days?, disc?, d0? (LINKO discount), prices? ({product: price}), bonus?, cond?, spec?, ok?, stored?,
 //   snap: { c: client, a: agent, d: date, s: sum } } }, ext.inst.form = { company, city, std, signers: [..] }.
 window.EXT_PAGES = window.EXT_PAGES || {};
 
@@ -95,6 +95,18 @@ const INVO = {
   // what is in the invoice (LINKO order product rows of the loaded period, or of an older order opened on «Заказы по дням»)
   lines(id) { const same = l => String(l.order) === String(id), L = LX.model().lines.filter(same); return (L.length ? L : (LX.ordX?.lines || []).filter(same)).filter(l => l.qty - l.ret > 0.0001); },
   qty: l => Math.round((l.qty - l.ret) * 100) / 100,
+  // the goods of the invoice: the price-list price, the agreed price and the sum. LINKO gives the price after its own discount of
+  // the invoice (r.disc, kept as x.d0), so the price-list price is that price ÷ (1 − discount). The discount of the dialog makes the
+  // price from the price list; a price typed by hand (x.prices[product]) wins over it. Unchanged, the LINKO sums stay to the cent.
+  rowsOf(r, disc, prices) {
+    const x = r.x || {}, d0 = Number(x.d0 ?? r.disc) || 0, set = v => v != null && v !== '' && Number.isFinite(Number(v));
+    disc = Number(disc ?? x.disc ?? r.disc) || 0; prices = prices ?? x.prices ?? {};
+    return INVO.lines(r.id).filter(l => !l.bonus).map(l => {
+      const q = INVO.qty(l), own = q ? l.sum / q : 0, list = d0 < 99.9 ? own / (1 - d0 / 100) : own, hand = set(prices[l.product]), same = Math.abs(disc - d0) < 0.05;
+      const price = hand ? Number(prices[l.product]) : same ? own : list * (1 - disc / 100);
+      return { product: l.product, q, list, auto: same ? own : list * (1 - disc / 100), price, sum: Math.round((!hand && same ? l.sum : price * q) * 100) / 100, hand };
+    });
+  },
 
   // ---------- the schedule ----------
   stdPlan(d, s) { const c = INST.cfg(), days = Number(c.days) || 30, parts = Math.max(1, Number(c.parts) || 4), weekly = 7 * (parts - 1) < days; return Array.from({ length: parts }, (_, i) => ({ d: INVO.addDays(d, i + 1 === parts ? days : weekly ? 7 * (i + 1) : Math.round(days * (i + 1) / parts)), s: Math.round(s / parts * 100) / 100 })); },
@@ -135,7 +147,7 @@ const INVO = {
 
   save(r, v) {
     const c = INVO.cfg(), x = { ...(c.orders[r.id] || {}) }, prev = x.bonusInv, s0 = r.s0 ?? r.s, today = UI.localDate(Date.now());
-    for (const k of ['plan', 'days', 'sum', 'bonusInv', 'city']) delete x[k];
+    for (const k of ['plan', 'days', 'sum', 'bonusInv', 'city', 'prices']) delete x[k];
     Object.assign(x, v);
     x.snap = { c: r.client, a: r.agent, d: r.d, s: INVO.sumOf(x, s0), s0 };
     if (!x.ok) x.ok = today;
@@ -160,7 +172,23 @@ const INVO = {
   prune() { const c = INVO.cfg(), cut = INVO.addDays(UI.localDate(Date.now()), -200); for (const [id, x] of Object.entries(c.orders)) if (x.snap?.d && x.snap.d < cut && !x.spec) delete c.orders[id]; },
 
   // the dialog styles: two columns on a computer (what was ordered | the schedule), one on a phone
-  dlgCss: `<style>.ivd{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px 18px}
+  dlgCss: `<style>.ivd{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:14px 18px}
+.ivd .ivcard{background:var(--card-2);border-radius:14px;padding:10px 12px 12px;box-shadow:inset 0 0 0 1px var(--line);min-width:0}
+.ivd .ivg{max-height:300px;overflow:auto;border-radius:10px;box-shadow:inset 0 0 0 1px var(--line);background:var(--card)}
+.ivd .ivg table{width:100%;border-collapse:separate;border-spacing:0;font-size:12.5px}
+.ivd .ivg th{position:sticky;top:0;z-index:1;background:var(--card-2);font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}
+.ivd .ivg td{padding:4px 8px;border-bottom:1px solid var(--line);vertical-align:middle}
+.ivd .ivg th+th,.ivd .ivg td+td{border-left:1px solid var(--line)}
+.ivd .ivg .num{text-align:right;white-space:nowrap}
+.ivd .ivg td.lp{color:var(--muted);font-size:12px}
+.ivd .ivg td.pr{width:96px;padding:3px 5px}
+.ivd .ivg td.pr input{width:86px;text-align:right;padding:4px 7px;font-size:13px;font-weight:600;border-radius:8px}
+.ivd .ivg td.pr input.hand{border:1.5px solid var(--tint,#0a84ff);box-shadow:none}
+.ivd .ivg td.sm{font-weight:700}
+.ivd .ivg tfoot td{position:sticky;bottom:0;background:var(--card-2);font-weight:800;font-size:13.5px;border-bottom:0;border-top:1px solid var(--line)}
+.ivd .ivhint{font-size:11.5px;color:var(--muted);margin-top:6px}
+.ivd .ivsplit{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:8px;font-size:12px}
+.ivd .ivsplit input{width:56px}.ivd .ivsplit select{width:auto}
 .ivd .ivh{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin:0 0 5px;display:flex;gap:6px;align-items:center}
 .ivd .ivh .spacer{flex:1}.ivd .ivh .btn{text-transform:none;letter-spacing:0;font-weight:600}
 .ivd .ivtop{grid-column:1/-1;display:grid;grid-template-columns:140px 90px 130px minmax(0,1fr);gap:10px}
@@ -199,7 +227,7 @@ const INVO = {
   dialog(r, el) {
     if (r.x.free) return INVO.freeDialog(r, el);
     const x = r.x, pl0 = INVO.planOf(r), isStd = !x.plan && !x.days, s0 = r.s0 ?? r.s;
-    const bonus0 = x.bonus ?? r.bonusItems.join('\n');
+    const bonus0 = x.bonus ?? r.bonusItems.join('\n'), rows0 = INVO.rowsOf(r);
     // the other invoices of this client (two months around) that can be its free bonus
     const cand = INVO.list().filter(o => o.id !== r.id && !o.old && LX.norm(o.client) === LX.norm(r.client) && (!o.x.free || o.x.free === r.id) && !o.x.bonusInv && Math.abs(INVO.days(r.d, o.d)) <= 62);
     if (x.bonusInv && !cand.some(o => o.id === x.bonusInv)) { const b = INVO.find(x.bonusInv); cand.push(b || { id: x.bonusInv, d: r.d, s0: 0, s: 0 }); }
@@ -213,11 +241,14 @@ const INVO = {
           <label class="f">Город договора<input id="ivCity" value="${esc(INVO.cityOf(r))}"><small>по агенту</small></label>
           <label class="f">🎁 Бонусная накладная — бесплатно<select id="ivBi"><option value="">— нет —</option>${cand.map(o => `<option value="${esc(o.id)}" ${o.id === x.bonusInv ? 'selected' : ''}>№${esc(o.id)} от ${UI.dm(o.d)} · ${INVO.money2(o.s0 ?? o.s)}</option>`).join('')}</select><small>${cand.length ? 'вторая накладная по акции станет $0' : 'других накладных этого клиента рядом нет'}</small></label>
         </div>
-        <div><div class="ivh">Что заказал клиент</div><div class="ivit">${INVO.itemsTable(INVO.lines(r.id))}</div><div id="ivBiL"></div></div>
-        <div><div class="ivh">Срок оплаты</div>
+        <div class="ivcard"><div class="ivh">Что заказал клиент</div>${rows0.length ? `<div class="ivg"><table class="noxg"><thead><tr><th>Товар</th><th class="num">Прайс</th><th class="num">Цена, $</th><th class="num">Кол-во</th><th class="num">Сумма</th></tr></thead>
+            <tbody>${rows0.map((g, i) => `<tr><td>${esc(g.product)}</td><td class="num lp">${INVO.money2(g.list)}</td><td class="num pr"><input type="number" min="0" step="0.01" inputmode="decimal" data-pr="${i}" value="${g.hand ? g.price : ''}" placeholder="${(Math.round(g.auto * 100) / 100).toFixed(2)}" class="${g.hand ? 'hand' : ''}" title="Пусто — цена по прайсу со скидкой; впишите свою цену"></td><td class="num">${String(g.q).replace('.', ',')}</td><td class="num sm" data-sm="${i}">${INVO.money2(g.sum)}</td></tr>`).join('')}</tbody>
+            <tfoot><tr><td>Итого · ${rows0.length} поз.</td><td></td><td></td><td class="num">${String(Math.round(rows0.reduce((a, g) => a + g.q, 0) * 100) / 100).replace('.', ',')}</td><td class="num" id="ivGt">${INVO.money2(rows0.reduce((a, g) => a + g.sum, 0))}</td></tr></tfoot></table></div>
+            <div class="ivhint">Цена = прайс − скидка %. Впишите свою цену товару — она заменит скидку для него. Итого идёт в «Сумму к оплате».</div>` : `<div class="ivit">${INVO.itemsTable([])}</div>`}<div id="ivBiL"></div></div>
+        <div class="ivcard"><div class="ivh">Срок оплаты</div>
           <div class="ivpre">${preset.map(([k, t]) => `<button class="btn gray sm" data-pre="${k}" type="button">${t}</button>`).join('')}</div>
-          <div style="display:flex;gap:5px;align-items:center;margin-bottom:6px;font-size:12px"><span class="mut">Разбить на</span><input id="ivN" type="number" min="2" max="12" value="2" style="width:52px"><span class="mut">ч. каждые</span><select id="ivE" style="width:auto"><option value="m1">1 месяц</option><option value="w2">2 недели</option><option value="w1">1 неделю</option></select><button class="btn gray sm" id="ivSplit" type="button">Разбить</button></div>
-          <textarea id="ivT" rows="3" placeholder="дата - сумма, по строке на часть: 15.12 - 500. Пусто — стандартный срок">${esc(isStd ? '' : INVO.text(pl0))}</textarea>
+          <div class="ivsplit"><span class="mut">Разбить на</span><input id="ivN" type="number" min="2" max="12" value="4"><span class="mut">ч. каждые</span><select id="ivE"><option value="w1">1 неделю</option><option value="w2">2 недели</option><option value="m1">1 месяц</option></select><button class="btn gray sm" id="ivSplit" type="button">Разбить</button></div>
+          <textarea id="ivT" rows="4" placeholder="дата - сумма, по строке на часть: 15.12 - 500">${esc(INVO.text(pl0))}</textarea>
           <div id="ivP"></div></div>
         <div class="ivfull">
           <label class="f"><span class="ivh" style="margin:0">Скидка / особые условия <small style="text-transform:none;letter-spacing:0;font-weight:400">— % пишется в поле «Скидка» выше</small></span><textarea id="ivC" rows="3" placeholder="например: Liman ATF — $20 за шт., Golden Booster 5W-30 — $30 за шт.">${esc(x.cond || '')}</textarea></label>
@@ -237,7 +268,8 @@ const INVO = {
       if (id) $('#ivS', m.el).checked = true;
     };
     $('#ivBi', m.el).onchange = biView; biView();
-    $('#ivSum', m.el).oninput = () => { $('#ivSum0', m.el).innerHTML = Math.abs(S() - s0) > 0.005 ? `в LINKO ${INVO.money2(s0)} · <a href="#" id="ivSumR">вернуть</a>` : `в LINKO ${INVO.money2(s0)}`; const a = $('#ivSumR', m.el); if (a) a.onclick = e => { e.preventDefault(); $('#ivSum', m.el).value = s0; $('#ivSum', m.el).oninput(); }; pv(); };
+    const sumView = () => { $('#ivSum0', m.el).innerHTML = Math.abs(S() - s0) > 0.005 ? `в LINKO ${INVO.money2(s0)} · <a href="#" id="ivSumR">вернуть</a>` : `в LINKO ${INVO.money2(s0)}`; const a = $('#ivSumR', m.el); if (a) a.onclick = e => { e.preventDefault(); $('#ivSum', m.el).value = s0; sumView(); }; follow(); };
+    $('#ivSum', m.el).oninput = () => sumView();
     $('#ivPromoAdd', m.el).onclick = () => { $('#ivPromoAdd', m.el).hidden = true; $('#ivPromo', m.el).hidden = false; $('#ivB', m.el).focus(); };
     m.el.querySelectorAll('[data-badd]').forEach(b => b.onclick = e => { e.preventDefault(); const B = $('#ivB', m.el); B.value = (B.value.trim() ? B.value.replace(/\s+$/, '') + '\n' : '') + b.dataset.badd; B.focus(); B.setSelectionRange(B.value.length, B.value.length); });
     const pv = () => {
@@ -248,25 +280,42 @@ const INVO = {
         (res.bad.length ? `<div class="neg" style="margin-top:4px">Не понял: ${esc(res.bad.join('; '))}. Пример: 15.12 - 500</div>` : '');
       $('#ivOk', m.el).disabled = $('#ivPr', m.el).disabled = !!res.bad.length;
     };
-    const set = pl => { T.value = pl ? INVO.text(pl) : ''; pv(); };
+    // a schedule made by a button follows the sum: when the sum changes and the text was not edited by hand, it is made again
+    let gen = null, genText = null;
+    const set = g => { gen = g; T.value = INVO.text(g()); genText = T.value; pv(); };
+    const follow = () => { if (gen && T.value === genText) set(gen); else pv(); };
     T.oninput = pv;
+    const std = () => INVO.stdPlan(r.d, S());
+    if (isStd) { gen = std; genText = T.value; }
     m.el.querySelectorAll('[data-pre]').forEach(b => b.onclick = () => {
       const k = b.dataset.pre;
-      if (k === 'std') return set(null);
+      if (k === 'std') return set(std);
       const d = k === 'now' ? r.d : k === 'd7' ? INVO.addDays(r.d, 7) : k === 'd14' ? INVO.addDays(r.d, 14) : INVO.addMonths(r.d, +k.slice(1));
-      set([{ d, s: S() }]);
+      set(() => [{ d, s: S() }]);
     });
     $('#ivSplit', m.el).onclick = () => {
-      const n = Math.max(2, Math.min(12, Number($('#ivN', m.el).value) || 2)), e = $('#ivE', m.el).value, sum = S(), each = Math.floor(sum / n * 100) / 100;
-      set(Array.from({ length: n }, (_, i) => ({ d: e === 'm1' ? INVO.addMonths(r.d, i + 1) : INVO.addDays(r.d, (e === 'w2' ? 14 : 7) * (i + 1)), s: i === n - 1 ? Math.round((sum - each * (n - 1)) * 100) / 100 : each })));
+      const n = Math.max(2, Math.min(12, Number($('#ivN', m.el).value) || 4)), e = $('#ivE', m.el).value;
+      set(() => { const sum = S(), each = Math.floor(sum / n * 100) / 100; return Array.from({ length: n }, (_, i) => ({ d: e === 'm1' ? INVO.addMonths(r.d, i + 1) : INVO.addDays(r.d, (e === 'w2' ? 14 : 7) * (i + 1)), s: i === n - 1 ? Math.round((sum - each * (n - 1)) * 100) / 100 : each })); });
     };
+    // the goods table: the discount and the prices typed by hand give every row's sum, the total becomes the sum to pay
+    const D = $('#ivD', m.el), PR = [...m.el.querySelectorAll('[data-pr]')];
+    const prices = () => Object.fromEntries(PR.filter(i => i.value.trim() !== '').map(i => [rows0[+i.dataset.pr].product, Math.round(Number(i.value) * 10000) / 10000]));
+    const recalc = () => {
+      const rows = INVO.rowsOf(r, Number(D.value) || 0, prices());
+      rows.forEach((g, i) => { $(`[data-sm="${i}"]`, m.el).textContent = INVO.money2(g.sum); PR[i].placeholder = (Math.round(g.auto * 100) / 100).toFixed(2); PR[i].classList.toggle('hand', g.hand); });
+      const tot = Math.round(rows.reduce((a, g) => a + g.sum, 0) * 100) / 100;
+      $('#ivGt', m.el).textContent = INVO.money2(tot); $('#ivSum', m.el).value = tot; sumView();
+    };
+    if (rows0.length) { D.oninput = recalc; PR.forEach(i => i.oninput = recalc); }
     $('#ivSum', m.el).oninput();
     $('#ivX', m.el).onclick = m.close;
     const collect = () => {
       const res = T.value.trim() ? INVO.parse(T.value, r.d) : { ok: [], bad: [] };
       if (res.bad.length) return null;
-      const sum = S(), bi = $('#ivBi', m.el).value, city = C.value.trim();
-      return { ...(res.ok.length ? { plan: res.ok } : {}), ...(city && LX.norm(city) !== LX.norm(cityAuto()) ? { city } : {}), ...(Math.abs(sum - s0) > 0.005 ? { sum } : {}), ...(bi ? { bonusInv: bi } : {}), disc: Number($('#ivD', m.el).value) || 0, bonus: $('#ivB', m.el).value.trim(), cond: $('#ivC', m.el).value.trim(), spec: $('#ivS', m.el).checked || !!bi, ok: UI.localDate(Date.now()), ...(x.stored ? { stored: x.stored } : {}) };
+      const sum = S(), bi = $('#ivBi', m.el).value, city = C.value.trim(), sp = INVO.stdPlan(r.d, sum), pr = rows0.length ? prices() : x.prices || {};
+      // the schedule that is exactly the standard one stays «standard» (it follows the sum and the рассрочка settings)
+      const isStdNow = res.ok.length === sp.length && res.ok.every((p, i) => p.d === sp[i].d && Math.abs(p.s - sp[i].s) < 0.01);
+      return { ...(res.ok.length && !isStdNow ? { plan: res.ok } : {}), ...(Object.keys(pr).length ? { prices: pr } : {}), ...(!r.old ? { d0: Math.round((r.disc || 0) * 1000) / 1000 } : x.d0 != null ? { d0: x.d0 } : {}), ...(city && LX.norm(city) !== LX.norm(cityAuto()) ? { city } : {}), ...(Math.abs(sum - s0) > 0.005 ? { sum } : {}), ...(bi ? { bonusInv: bi } : {}), disc: Number($('#ivD', m.el).value) || 0, bonus: $('#ivB', m.el).value.trim(), cond: $('#ivC', m.el).value.trim(), spec: $('#ivS', m.el).checked || !!bi, ok: UI.localDate(Date.now()), ...(x.stored ? { stored: x.stored } : {}) };
     };
     $('#ivOk', m.el).onclick = () => { const v = collect(); if (!v) return; INVO.save(r, v); m.close(); EXT_PAGES.invo(el); };
     $('#ivPr', m.el).onclick = () => { const v = collect(); if (!v) return; v.spec = true; INVO.save(r, v); m.close(); EXT_PAGES.invo(el); const nx = INVO.cfg().orders[r.id]; INVO.preview([{ ...r, s: INVO.sumOf(nx, s0), s0, x: nx }]); };
@@ -324,15 +373,15 @@ const INVO = {
     const disc = Math.round((x.disc ?? r.disc) * 10) / 10, cond = String(x.cond || '').trim(), city = INVO.cityOf(r), num = v => String(v).replace('.', ',');
     const term = pl.length === 1 ? `${UI.dateRu(pl[0].d)}${pl[0].d === r.d ? ' (сразу)' : ` (${INVO.days(r.d, pl[0].d)} дн.)`}` : `${pl.length} платежей, до ${UI.dateRu(pl.at(-1).d)}`;
     // the goods: what, the price, how many, the sum; the last row is the sum to pay
-    const goods = INVO.lines(r.id).filter(l => !l.bonus), gTot = Math.round(goods.reduce((a, l) => a + l.sum, 0) * 100) / 100, gQty = Math.round(goods.reduce((a, l) => a + INVO.qty(l), 0) * 100) / 100;
+    const goods = INVO.rowsOf(r), gTot = Math.round(goods.reduce((a, g) => a + g.sum, 0) * 100) / 100, gQty = Math.round(goods.reduce((a, g) => a + g.q, 0) * 100) / 100;
     const diff = Math.abs(gTot - r.s) > 0.005;
-    const table = goods.length ? `<table class="noxg d-gd"><thead><tr><th>Товар</th><th class="r">Цена</th><th class="r">Кол-во</th><th class="r">Сумма</th></tr></thead><tbody>${goods.map(l => { const n = INVO.qty(l); return `<tr><td>${esc(l.product)}</td><td class="r">${n ? m2(l.sum / n) : '—'}</td><td class="r">${num(n)}</td><td class="r">${m2(l.sum)}</td></tr>`; }).join('')}
+    const table = goods.length ? `<table class="noxg d-gd"><thead><tr><th>Товар</th><th class="r">Цена</th><th class="r">Кол-во</th><th class="r">Сумма</th></tr></thead><tbody>${goods.map(g => `<tr><td>${esc(g.product)}</td><td class="r">${g.q ? m2(g.price) : '—'}</td><td class="r">${num(g.q)}</td><td class="r">${m2(g.sum)}</td></tr>`).join('')}
       ${diff ? `<tr class="d-s2"><td>Итого по накладной</td><td></td><td class="r">${num(gQty)}</td><td class="r">${m2(gTot)}</td></tr><tr class="d-tot"><td>ИТОГО К ОПЛАТЕ</td><td></td><td></td><td class="r">${m2(r.s)}</td></tr>` : `<tr class="d-tot"><td>ИТОГО К ОПЛАТЕ</td><td></td><td class="r">${num(gQty)}</td><td class="r">${m2(r.s)}</td></tr>`}</tbody></table>` : '';
     // the promotion and bonuses: one block, only when there is something in it
     const bLines = String(x.bonus ?? r.bonusItems.join('\n')).split('\n').map(t => t.trim()).filter(Boolean);
     const bi = x.bonusInv ? INVO.find(x.bonusInv) || { id: x.bonusInv } : null, bGoods = bi ? INVO.lines(bi.id).map(l => `${l.product} × ${num(INVO.qty(l))}`) : [];
     const promo = [bi ? `<b>Накладная № ${esc(bi.id)}${bi.d ? ' от ' + UI.dateRu(bi.d) : ''} — бесплатно${bi.s0 ? ` (по накладной ${m2(bi.s0)})` : ''}</b>${bGoods.length ? ': ' + bGoods.map(esc).join(', ') : ''}` : '', bLines.map(esc).join(' · ')].filter(Boolean).join('<br>');
-    const dtx = [disc > 0.05 ? `${num(disc)}% от прайса` : '', esc(cond)].filter(Boolean).join(' · ') || 'без скидки';
+    const own = goods.some(g => g.hand), dtx = [disc > 0.05 ? `${num(disc)}% от прайса${own ? ' (кроме товаров с особой ценой)' : ''}` : own ? 'особые цены — в таблице' : '', esc(cond)].filter(Boolean).join(' · ') || 'без скидки';
     return `<section class="cdoc no-xg"><div class="d-fit">
       <div class="d-hd"><div class="d-co">${esc(F.company || 'MITAL')}</div><div class="d-h1">РАЗОВЫЙ ДОГОВОР № ${esc(r.id)}</div><div class="d-sub">к накладной № ${esc(r.id)} от ${UI.dateRu(r.d)}${city ? ' · г. ' + esc(city) : ''}</div></div>
       <div class="d-top"><div><span class="d-l">Покупатель</span><div class="d-v">${esc(r.client)}</div></div><div><span class="d-l">Агент</span><div class="d-v n">${esc(r.agent || '—')}</div></div><div class="d-pay"><span class="d-l">Сумма к оплате</span><div class="d-v">${m2(r.s)}</div>${Math.abs(s0 - r.s) > 0.005 ? `<small>в накладной ${m2(s0)}</small>` : ''}</div></div>
