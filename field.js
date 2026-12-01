@@ -9,7 +9,7 @@
 window.EXT_PAGES = window.EXT_PAGES || {};
 
 const FIELD = {
-  timer: null, tick: null, watchT: null, map: null,
+  timer: null, tick: null, watchT: null, map: null, liveT: null,
   st: { period: 'today', from: '', to: '', agent: '', focus: null }, // focus: {device, day} — the day opened on the page
   sb: () => window.AUTH?.sb || null,
   me: () => window.AUTH?.profile || null,
@@ -73,7 +73,7 @@ const FIELD = {
       q(sb.from('field_days').select('*').gte('day', a).lte('day', b).order('day')),
       withToday ? q(sb.from('field_live').select('*')) : { data: [] },
       withToday ? q(sb.from('field_visits').select('id,device_id,agent_id,agent_name,supervisor_id,place_key,place_name,planned,lat,lon,started_at,last_seen_at,ended_at,outcome,outcome_final').eq('day', t).order('started_at')) : { data: [] },
-      withToday ? q(sb.from('field_routes').select('agent_id,agent_name,supervisor_id,stats').eq('day', t)) : { data: [] },
+      withToday ? q(sb.from('field_routes').select('agent_id,agent_name,supervisor_id,stats,stops').eq('day', t)) : { data: [] },
       withToday ? q(sb.from('field_events').select('id,supervisor_id,kind,minutes,text,created_at').eq('day', t).order('id', { ascending: false }).limit(200)) : { data: [] },
       FIELD.sups(),
     ]);
@@ -294,18 +294,81 @@ const FIELD = {
 
   async drawMap(D, devId, day) {
     const box = document.getElementById('fdMap'); if (!box) return;
+    clearInterval(FIELD.liveT);
     const r = D.rows.find(x => x.device_id === devId && x.day === day), pts = (r?.stops || []).filter(s => isFinite(+s.lat) && +s.lat && FIELD.minOfDay(s.b) > 420 && FIELD.minOfDay(s.a) < 1260);
-    if (!pts.length) { box.innerHTML = '<p class="mut" style="padding:12px">Нет точек для карты.</p>'; return; }
+    const isToday = day === FIELD.today(), lv = D.live.find(x => x.device_id === devId);
+    if (!pts.length && !(isToday && lv && +lv.lat)) { box.innerHTML = '<p class="mut" style="padding:12px">Нет точек для карты.</p>'; return; }
     try { await Promise.all([loadCss('https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css'), loadScript('https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js')]); } catch { box.innerHTML = '<p class="mut" style="padding:12px">Карта не загрузилась.</p>'; return; }
     if (!box.isConnected) return;
     if (FIELD.map) { try { FIELD.map.remove(); } catch { /* old map */ } }
     const L = window.L, m = FIELD.map = L.map(box, { zoomControl: true });
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(m);
+    const clients = L.layerGroup(), route = L.layerGroup().addTo(m), live = L.layerGroup().addTo(m);
+    if (FIELD.ls('clients') !== '0') clients.addTo(m);
+    const over = { 'Клиенты': clients, 'Остановки': route };
+    if (isToday) over['Агент сейчас'] = live;
+    L.control.layers(null, over, { collapsed: false, position: 'topright' }).addTo(m);
+    m.on('overlayadd overlayremove', e => { if (e.layer === clients) FIELD.ls('clients', e.type === 'overlayadd' ? '1' : '0'); });
     const ll = pts.map(s => [+s.lat, +s.lon]);
-    L.polyline(ll, { color: '#8e8e93', weight: 2, dashArray: '4 6' }).addTo(m);
-    pts.forEach((s, i) => L.marker([+s.lat, +s.lon], { icon: L.divIcon({ className: '', html: `<span class="fd-pin ${FIELD.kind(s)}">${i + 1}</span>`, iconSize: [24, 24], iconAnchor: [12, 12] }) })
-      .addTo(m).bindPopup(`<b>${i + 1}. ${esc(s.name || 'не у клиента')}</b><br>${FIELD.hm(s.a)}–${FIELD.hm(s.b)} · ${FIELD.mins(FIELD.stopMs(s))}`));
-    m.fitBounds(L.latLngBounds(ll).pad(0.2));
+    if (ll.length > 1) L.polyline(ll, { color: '#8e8e93', weight: 2, dashArray: '4 6' }).addTo(route);
+    pts.forEach((s, i) => L.marker([+s.lat, +s.lon], { zIndexOffset: 500, icon: L.divIcon({ className: '', html: `<span class="fd-pin ${FIELD.kind(s)}">${i + 1}</span>`, iconSize: [24, 24], iconAnchor: [12, 12] }) })
+      .addTo(route).bindPopup(`<b>${i + 1}. ${esc(s.name || 'не у клиента')}</b><br>${FIELD.hm(s.a)}–${FIELD.hm(s.b)} · ${FIELD.mins(FIELD.stopMs(s))}`));
+    if (ll.length) m.fitBounds(L.latLngBounds(ll).pad(0.2)); else m.setView([+lv.lat, +lv.lon], 14);
+    FIELD.drawClients(D, devId, day, clients, m);
+    if (isToday) FIELD.liveMarker(D, devId, live, m, !ll.length);
+  },
+
+  // the client base from the GPS platform's map points (gps-pois.json, written by the auto-loader) + today's LINKO route
+  async drawClients(D, devId, day, layer, m) {
+    const L = window.L, SELF = /(^|[\s(])(007|уй|уйи|uy|uyi|дом|home)([\s).,]|$)/i;
+    const agentId = D.rows.find(x => x.device_id === devId && x.day === day)?.agent_id || D.live.find(x => x.device_id === devId)?.agent_id;
+    const rt = day === FIELD.today() ? (D.routes.find(x => x.agent_id === agentId)?.stops || []) : [];
+    const N = typeof ROUTE !== 'undefined' ? ROUTE.norm : x => String(x || '').toLowerCase().trim();
+    const inRoute = new Map(rt.filter(s => isFinite(+s.lat) && +s.lat).map(s => [N(s.name), s]));
+    try { if (typeof GPS !== 'undefined' && (!GPS.pois || Date.now() - GPS.poisRead > 30 * 60000)) await GPS.load(); } catch { /* no GPS file — only the route */ }
+    if (FIELD.map !== m) return;
+    let pois = [];
+    try { pois = typeof GPS !== 'undefined' ? GPS.clients().filter(p => !SELF.test(p.name)) : []; } catch { pois = []; }
+    if (pois.some(p => p.client)) pois = pois.filter(p => p.client); // only clients of this CRM when names match
+    const seen = new Set();
+    for (const p of pois) {
+      const k = N(p.client || p.name), r = inRoute.get(k); seen.add(k);
+      L.circleMarker([+p.lat, +p.lng], { radius: r ? 7 : 4, color: r ? (r.done ? '#30a46c' : '#f2a516') : '#5b6b78', weight: r ? 3 : 1, fillOpacity: r ? .85 : .55 })
+        .addTo(layer).bindPopup(`<b>${esc(p.client || p.name)}</b>${r ? `<br>в маршруте сегодня${r.done ? ' · уже был' : ' · ещё не был'}` : ''}${p.client ? `<br><a class="clink" data-client="${esc(p.client)}">карточка клиента</a>` : ''}`);
+    }
+    for (const [k, s] of inRoute) if (!seen.has(k))
+      L.circleMarker([+s.lat, +s.lon], { radius: 7, color: s.done ? '#30a46c' : '#f2a516', weight: 3, fillOpacity: .85 }).addTo(layer).bindPopup(`<b>${esc(s.name)}</b><br>в маршруте сегодня${s.done ? ' · уже был' : ' · ещё не был'}${s.address ? '<br>' + esc(s.address) : ''}`);
+    FIELD.mapInfo = { pois: pois.length, route: inRoute.size };
+  },
+
+  // where the agent is right now: straight from the GPS server every 30 s when it lets the browser in, else field_live (every minute)
+  async liveMarker(D, devId, layer, m, center) {
+    const L = window.L, name = D.agents.find(a => a.id === devId)?.name || '';
+    let mk = null, tail = null, first = true;
+    const pos = async () => {
+      if (typeof GPS !== 'undefined') { try { await GPS.load(); } catch { /* fall back to the table */ } }
+      const g = typeof GPS !== 'undefined' && GPS.live ? GPS.live.find(d => d.id === String(devId)) : null;
+      if (g && +g.lat) { const st = GPS.state(g); return { lat: +g.lat, lon: +g.lng, c: st.c, t: st.t, ago: GPS.ago(g), addr: g.address, tail: g.tail, src: 'прямо с GPS, обновляется каждые 30 сек' }; }
+      const { data } = await FIELD.sb().from('field_live').select('lat,lon,speed,online,fix_at,stop_since,near_name').eq('device_id', devId).limit(1);
+      const l = data?.[0] || D.live.find(x => x.device_id === devId); if (!l || !+l.lat) return null;
+      const old = !l.fix_at || Date.now() - Date.parse(l.fix_at) > 30 * 60000, go = +l.speed > 3;
+      return { lat: +l.lat, lon: +l.lon, c: old ? '#8a99a6' : go ? '#2b7de9' : '#1e9e5a', t: old ? 'нет связи' : go ? `едет ${Math.round(l.speed)} км/ч` : l.stop_since ? `стоит ${FIELD.mins(Date.now() - Date.parse(l.stop_since))}` : 'стоит', ago: l.fix_at ? 'точка ' + FIELD.hm(l.fix_at) : '', addr: l.near_name ? 'у клиента: ' + l.near_name : '', tail: [], src: 'с GPS, обновляется раз в минуту' };
+    };
+    const paint = async () => {
+      if (!document.getElementById('fdMap') || FIELD.map !== m) { clearInterval(FIELD.liveT); return; }
+      let p; try { p = await pos(); } catch { return; }
+      if (!p || FIELD.map !== m) return;
+      const icon = L.divIcon({ className: '', html: `<div class="fd-live" style="--c:${p.c}"><i></i><b>${FIELD.initials(name)}</b></div>`, iconSize: [36, 36], iconAnchor: [18, 18] });
+      const pop = `<b>${esc(name)} — сейчас</b><br>${esc(p.t)}${p.ago ? ` · ${esc(p.ago)}` : ''}${p.addr ? '<br>' + esc(p.addr) : ''}<br><small class="mut">${p.src}</small>`;
+      if (!mk) mk = L.marker([p.lat, p.lon], { zIndexOffset: 1000, icon, title: name + ' — сейчас' }).addTo(layer).bindPopup(pop);
+      else { mk.setLatLng([p.lat, p.lon]); mk.setIcon(icon); mk.setPopupContent(pop); }
+      if (tail) layer.removeLayer(tail);
+      tail = p.tail?.length > 1 ? L.polyline(p.tail, { color: p.c, weight: 4, opacity: .7 }).addTo(layer) : null;
+      FIELD.livePos = p;
+      if (first) { first = false; if (center) m.setView([p.lat, p.lon], 15); else if (!m.getBounds().contains([p.lat, p.lon])) m.fitBounds(m.getBounds().extend([p.lat, p.lon]).pad(0.05)); }
+    };
+    await paint();
+    FIELD.liveT = setInterval(() => { if (!document.hidden) paint(); }, 30000);
   },
 
   feed(D) {
@@ -361,6 +424,7 @@ const FIELD = {
 .fd-n{font-size:12px;color:var(--text-2,var(--muted));font-variant-numeric:tabular-nums}.fd-t{font-variant-numeric:tabular-nums;color:var(--text-2,var(--muted));font-size:13px}.fd-c{overflow-wrap:anywhere}.fd-d{font-variant-numeric:tabular-nums}
 .fd-outs{grid-column:2/-1;display:flex;flex-wrap:wrap;gap:4px 8px;font-size:13px}
 .fd-out{border-radius:6px;padding:1px 7px;background:var(--card)}.fd-out.ok{background:var(--st-good-bg);color:var(--st-good-text)}.fd-out.bad{background:var(--st-crit-bg);color:var(--st-crit-text)}.fd-out.warn{background:var(--st-warn-bg);color:var(--st-warn-text)}
+.fd-live{position:relative;width:36px;height:36px;border-radius:50%;background:var(--c);color:#fff;display:flex;align-items:center;justify-content:center;font:700 12px system-ui;border:3px solid #fff;box-shadow:0 1px 6px rgba(0,0,0,.45)}.fd-live b{position:relative}.fd-live i{position:absolute;inset:-3px;border-radius:50%;border:3px solid var(--c);animation:fdPulse 1.8s ease-out infinite}@keyframes fdPulse{from{transform:scale(1);opacity:.8}to{transform:scale(2.2);opacity:0}}@media (prefers-reduced-motion:reduce){.fd-live i{animation:none}}
 .fd-pin{display:flex;width:24px;height:24px;border-radius:50%;color:#fff;font:600 12px/24px system-ui;justify-content:center;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4)}
 .fd-feedbox summary{cursor:pointer;list-style:none}.fd-feedbox summary h3{margin:0}.fd-feedbox summary::-webkit-details-marker{display:none}
 .fd-feed{list-style:none;margin:10px 0 0;padding:0;display:flex;flex-direction:column;gap:4px;font-size:13px;max-height:420px;overflow:auto}
