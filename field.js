@@ -32,6 +32,7 @@ const FIELD = {
     store: 'M3 9l1.5-5h15L21 9M3 9h18M3 9v11h18V9M9 20v-6h6v6',
     pause: 'M9 5v14M15 5v14', car: 'M5 17h14M6 17v2m12-2v2M5 13l2-6h10l2 6v4H5zM8 13h.01M16 13h.01', off: 'M2 2l20 20M8.5 16.5a5 5 0 0 1 7 0M5 13a10 10 0 0 1 5.2-2.8M12 20h.01',
     x: 'M18 6 6 18M6 6l12 12',
+    full: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5', unfull: 'M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5',
   },
   ic: (k, cls = 'fd-i') => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true"><path d="${FIELD.I[k]}"/></svg>`,
   OUT: { order: ['ok', 'заказ'], payment: ['ok', 'оплата'], order_return: ['warn', 'возврат'], rejection: ['bad', 'отказ'], service_time: ['', 'таймер LINKO'] },
@@ -308,6 +309,7 @@ const FIELD = {
     const over = { 'Клиенты': clients, 'Остановки': route };
     if (isToday) over['Агент сейчас'] = live;
     L.control.layers(null, over, { collapsed: false, position: 'topright' }).addTo(m);
+    FIELD.fullCtl(m, box);
     m.on('overlayadd overlayremove', e => { if (e.layer === clients) FIELD.ls('clients', e.type === 'overlayadd' ? '1' : '0'); });
     const ll = pts.map(s => [+s.lat, +s.lon]);
     if (ll.length > 1) L.polyline(ll, { color: '#8e8e93', weight: 2, dashArray: '4 6' }).addTo(route);
@@ -316,6 +318,33 @@ const FIELD = {
     if (ll.length) m.fitBounds(L.latLngBounds(ll).pad(0.2)); else m.setView([+lv.lat, +lv.lon], 14);
     FIELD.drawClients(D, devId, day, clients, m);
     if (isToday) FIELD.liveMarker(D, devId, live, m, !ll.length);
+  },
+
+  // «На весь экран»: the map box becomes a fixed layer over the whole page (works in Telegram / iPhone too, unlike the Fullscreen API); Esc or the same button returns
+  fullCtl(m, box) {
+    const L = window.L, Ctl = L.Control.extend({ options: { position: 'topleft' }, onAdd() {
+      const wrap = L.DomUtil.create('div', 'leaflet-bar fd-fsctl'), b = L.DomUtil.create('a', '', wrap);
+      b.href = '#'; b.setAttribute('role', 'button');
+      const set = on => { b.innerHTML = FIELD.ic(on ? 'unfull' : 'full'); b.title = on ? 'Свернуть карту (Esc)' : 'Карта на весь экран'; b.setAttribute('aria-label', b.title); b.setAttribute('aria-pressed', on); };
+      // the box moves to <body> while full screen, so no glass blur / animation of a parent can trap a fixed layer; a placeholder keeps its spot
+      let spot = null;
+      const toggle = on => {
+        if (on === box.classList.contains('fd-mapfs')) return;
+        if (on) { spot = document.createComment('fdMap'); box.before(spot); document.body.appendChild(box); }
+        else if (spot) { if (spot.isConnected) spot.replaceWith(box); else box.remove(); spot = null; }
+        box.classList.toggle('fd-mapfs', on); document.documentElement.classList.toggle('fd-noscroll', on); set(on);
+        if (on) { document.addEventListener('keydown', onKey); window.addEventListener('hashchange', onNav); }
+        else { document.removeEventListener('keydown', onKey); window.removeEventListener('hashchange', onNav); }
+        setTimeout(() => { m.invalidateSize(); }, 60);
+      };
+      const onKey = e => { if (e.key === 'Escape') toggle(false); };
+      const onNav = () => toggle(false);
+      L.DomEvent.disableClickPropagation(wrap);
+      L.DomEvent.on(b, 'click', e => { L.DomEvent.preventDefault(e); toggle(!box.classList.contains('fd-mapfs')); });
+      m.on('unload', () => { if (box.classList.contains('fd-mapfs')) { box.remove(); spot?.remove(); } document.removeEventListener('keydown', onKey); window.removeEventListener('hashchange', onNav); document.documentElement.classList.remove('fd-noscroll'); });
+      set(false); return wrap;
+    } });
+    new Ctl().addTo(m);
   },
 
   // the client base from the GPS platform's map points (gps-pois.json, written by the auto-loader) + today's LINKO route
@@ -416,9 +445,12 @@ const FIELD = {
 .fd-seg.rej,.fd-legend .rej,.fd-pin.rej{background:var(--st-crit,#e5484d)}.fd-seg.other,.fd-legend .other,.fd-pin.other{background:#8e8e93}
 .fd-legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--text-2,var(--muted));margin:0 0 14px}.fd-legend i{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-2px;margin-right:4px}
 .fd-legend .drive{background:repeating-linear-gradient(90deg,transparent 0 3px,color-mix(in srgb,var(--text-2,#888) 35%,transparent) 3px 5px);border:1px solid var(--line)}
-.fd-dgrid{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:14px}@media (max-width:900px){.fd-dgrid{grid-template-columns:1fr}}
-.fd-map{min-height:360px;border-radius:12px;overflow:hidden;background:var(--fill)}
-.fd-stops{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px;max-height:540px;overflow:auto}
+.fd-dgrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:14px;align-items:start}@media (max-width:900px){.fd-dgrid{grid-template-columns:1fr}}
+.fd-map{height:min(600px,70vh);min-height:420px;border-radius:12px;overflow:hidden;background:var(--fill)}
+.fd-map.fd-mapfs{position:fixed!important;inset:0;z-index:10000;width:auto;height:auto;min-height:0;border-radius:0}
+html.fd-noscroll,html.fd-noscroll body{overflow:hidden}
+.fd-fsctl a{display:flex;align-items:center;justify-content:center;color:#333}.fd-fsctl svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.fd-stops{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px;max-height:min(600px,70vh);overflow:auto}
 .fd-stops li{display:grid;grid-template-columns:22px auto minmax(0,1fr) auto;gap:2px 10px;align-items:baseline;padding:8px 10px;border-radius:10px;background:var(--fill);border-left:4px solid transparent;font-size:14px}
 .fd-stops li.sale{border-left-color:var(--st-good)}.fd-stops li.client{border-left-color:var(--tint)}.fd-stops li.rej{border-left-color:var(--st-crit)}.fd-stops li.other{border-left-color:#8e8e93}
 .fd-n{font-size:12px;color:var(--text-2,var(--muted));font-variant-numeric:tabular-nums}.fd-t{font-variant-numeric:tabular-nums;color:var(--text-2,var(--muted));font-size:13px}.fd-c{overflow-wrap:anywhere}.fd-d{font-variant-numeric:tabular-nums}
