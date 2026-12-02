@@ -167,6 +167,22 @@ const RPT = {
   flagsBox: fl => (Array.isArray(fl) && fl.length ? `<div class="rp-flags" role="note">${RPT.i('alert')}<ul>${fl.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''),
   comp: c => esc([c.product, c.competitor && '«' + c.competitor + '»'].filter(Boolean).join(' у ')) + (c.price ? ' — ' + RPT.money(c.price, c.currency) + (c.unit ? '/' + esc(c.unit) : '') : ''),
 
+  // the details of one visit report (used inside «Пульс»: a client stop opens this)
+  visitDetail(v) {
+    const d = v.data || {}, f = v.facts || {}, [, label, note] = RPT.result(v);
+    const p = d.payment || {};
+    const pay = [p.paid != null && `оплатил ${RPT.money(p.paid, p.currency)}`, (p.promise_amount || p.promise_date) && `обещал ${p.promise_amount ? RPT.money(p.promise_amount, p.currency) : ''}${p.promise_date ? ' до ' + RPT.dl(p.promise_date) : ''}`].filter(Boolean).join(', ');
+    const tags = [f.debt > 0.5 && `долг ${RPT.usd(f.debt)}`, f.due > 0.5 && `${f.late ? 'просрочено' : 'к оплате'} ${RPT.usd(f.due)}`, f.linko && 'LINKO: ' + f.linko].filter(Boolean);
+    const INT = { hot: 'готов покупать', warm: 'думает', cold: 'не интересно' };
+    const wait = v.status === 'asked' || v.status === 'open' ? `<p class="rp-dim">${RPT.live(v) ? 'Агент ещё у клиента — вопросы уже у него в Telegram.' : `Вопросы отправлены в ${RPT.hm(v.asked_at)}, агент ещё не ответил.`}</p>` : v.status === 'missed' ? '<p class="rp-dim">Агент так и не ответил про этот визит.</p>' : '';
+    return `${RPT.flagsBox(v.flags)}${d.summary ? `<p class="rp-sum">${esc(d.summary)}</p>` : ''}${wait}<dl class="rp-dl">
+        ${RPT.field('Итог', esc([label, note].filter(Boolean).join(' — ')))}${RPT.field('Оплата', esc(pay))}${RPT.field('Интерес клиента', esc(INT[d.interest] || ''))}
+        ${RPT.field('С кем говорил', esc(d.contact))}${RPT.field('О чём говорил', esc(d.talk))}${RPT.field('Что предложил', esc(d.offered))}${RPT.field('Что ответил клиент', esc(d.answer))}
+        ${RPT.field('Конкуренты', (d.competitors || []).map(RPT.comp).join('; '))}
+        ${RPT.field('Следующий шаг', d.next ? esc(d.next) + (d.next_date ? ` <small>${RPT.dl(d.next_date)}</small>` : '') : '')}
+        ${RPT.field('Проблемы и просьбы', esc((d.problems || []).concat(d.requests || []).join('; ')))}
+        ${RPT.field('По CRM на момент визита', esc(tags.join(' · ')))}</dl>${RPT.words(v.transcript)}`;
+  },
   // one visit = one line; the details open on a tap (native <details>: keyboard and screen readers work as is)
   visit(v, showAgent) {
     const d = v.data || {}, f = v.facts || {}, [tone, label, note] = RPT.result(v), key = 'v' + v.id;
@@ -372,7 +388,10 @@ details[open]>.rp-vh .rp-vs{-webkit-line-clamp:unset}
   },
 };
 
-EXT_PAGES.reports = async el => {
+// 02.12 (2): the page is merged into «Пульс» — a client stop there opens the visit report, the agent's day has the morning report.
+// Old links (the bot's «открыть в CRM», bookmarks) go to «Пульс».
+EXT_PAGES.reports = () => { location.hash = '#/field'; };
+EXT_PAGES.reportsOld = async el => {
   RPT.css();
   const S = RPT.st, t = RPT.today(), min = RPT.add(t, -RPT.KEEP);
   if (!S.day || S.day < min || S.day > t) S.day = t;

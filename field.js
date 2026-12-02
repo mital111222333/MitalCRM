@@ -10,7 +10,7 @@ window.EXT_PAGES = window.EXT_PAGES || {};
 
 const FIELD = {
   timer: null, tick: null, watchT: null, map: null, liveT: null,
-  st: { period: 'today', from: '', to: '', agent: '', focus: null }, // focus: {device, day} — the day opened on the page
+  st: { period: 'today', day: '', agent: '', focus: null, open: {}, mo: false }, // focus: {device, day} — the day opened on the page; open: visit reports unfolded
   sb: () => window.AUTH?.sb || null,
   me: () => window.AUTH?.profile || null,
   isMgr: () => ['admin', 'rop'].includes(window.AUTH?.profile?.role),
@@ -31,11 +31,41 @@ const FIELD = {
     map: 'M9 4 3 6v14l6-2 6 2 6-2V4l-6 2zM9 4v14m6-12v14',
     store: 'M3 9l1.5-5h15L21 9M3 9h18M3 9v11h18V9M9 20v-6h6v6',
     pause: 'M9 5v14M15 5v14', car: 'M5 17h14M6 17v2m12-2v2M5 13l2-6h10l2 6v4H5zM8 13h.01M16 13h.01', off: 'M2 2l20 20M8.5 16.5a5 5 0 0 1 7 0M5 13a10 10 0 0 1 5.2-2.8M12 20h.01',
-    x: 'M18 6 6 18M6 6l12 12',
+    x: 'M18 6 6 18M6 6l12 12', chev: 'm6 9 6 6 6-6',
+    sun: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4',
+    cal: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4',
     full: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5', unfull: 'M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5',
   },
   ic: (k, cls = 'fd-i') => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true"><path d="${FIELD.I[k]}"/></svg>`,
   OUT: { order: ['ok', 'заказ'], payment: ['ok', 'оплата'], order_return: ['warn', 'возврат'], rejection: ['bad', 'отказ'], service_time: ['', 'таймер LINKO'] },
+
+  // ---------- the agents' reports (team bot) ----------
+  // a report row names the agent by his LINKO name — the same as field_days.agent_name / field_live.agent_name
+  nk: s => String(s || '').toLowerCase().replace(/[ʻʼ'’`‘]/g, '').replace(/\s+/g, ' ').trim(),
+  linkoOf(D, devId) { return D.rows.find(r => r.device_id === devId && r.agent_name)?.agent_name || D.live.find(l => l.device_id === devId)?.agent_name || D.agents.find(a => a.id === devId)?.linko || ''; },
+  reps(D, devId, day) {
+    const n = FIELD.nk(FIELD.linkoOf(D, devId)); if (!n) return { vr: [], m: null };
+    return { vr: (D.vr || []).filter(v => v.day === day && FIELD.nk(v.agent) === n), m: (D.mr || []).find(m => m.day === day && FIELD.nk(m.agent) === n) || null };
+  },
+  // every client stop gets the visit report made while the agent stood there: the same client first, else the nearest in time
+  pair(stops, vr) {
+    // all candidate pairs, best first (same client, then real time overlap, then the closest start) — not stop by stop,
+    // or a report that began a few minutes after one stop would be taken by the stop before it
+    const out = new Map(), used = new Set(), W = 10 * 60000, cand = [];
+    stops.forEach((s, i) => {
+      if (!FIELD.isClient(s)) return;
+      const sa = Date.parse(s.a), sb = Date.parse(s.b), name = FIELD.nk(s.name);
+      for (const v of vr) {
+        const va = Date.parse(v.started_at), vb = Date.parse(v.ended_at || v.started_at);
+        if (vb < sa - W || va > sb + W) continue;
+        const overlap = Math.min(sb, Math.max(vb, va + 60000)) - Math.max(sa, va);
+        cand.push({ i, v, sc: (FIELD.nk(v.crm_client || v.client) === name ? 0 : 1e10) + (overlap > 0 ? 0 : 1e9) + Math.abs(va - sa) });
+      }
+    });
+    for (const c of cand.sort((x, y) => x.sc - y.sc)) if (!out.has(c.i) && !used.has(c.v.id)) { out.set(c.i, c.v); used.add(c.v.id); }
+    return { byStop: out, rest: vr.filter(v => !used.has(v.id) && v.status !== 'skipped') };
+  },
+  moState(m) { return typeof RPT !== 'undefined' ? RPT.morningState(m) : ['mut', m ? m.status : 'не спрашивали']; },
 
   // ---------- whose agents ----------
   scope(sups) {
@@ -56,10 +86,8 @@ const FIELD = {
   range() {
     const t = FIELD.today(), p = FIELD.st.period;
     if (p === 'yesterday') { const y = FIELD.addDays(t, -1); return [y, y]; }
-    if (p === '7') return [FIELD.addDays(t, -6), t];
-    if (p === '30') return [FIELD.addDays(t, -29), t];
-    if (p === 'plan') return [FIELD.planStart(t), t]; // the plan period runs from the 16th to the 15th
-    if (p === 'custom' && FIELD.st.from && FIELD.st.to) return FIELD.st.from <= FIELD.st.to ? [FIELD.st.from, FIELD.st.to] : [FIELD.st.to, FIELD.st.from];
+    // 02.12: one day only — «Сегодня», «Вчера» or any day from the calendar
+    if (p === 'day' && FIELD.st.day && FIELD.st.day <= t) return [FIELD.st.day, FIELD.st.day];
     return [t, t];
   },
   planStart: t => (+t.slice(8) >= 16 ? t.slice(0, 8) + '16' : FIELD.addDays(t.slice(0, 8) + '01', -1).slice(0, 8) + '16'),
@@ -69,7 +97,7 @@ const FIELD = {
     const sb = FIELD.sb(); if (!sb) throw new Error('Войдите в CRM, чтобы видеть «Пульс»');
     const [a, b] = FIELD.range(), t = FIELD.today(), withToday = b >= t;
     const q = p => Promise.resolve(p).then(r => r, e => ({ error: e }));
-    const [cfg, days, live, visits, routes, events, sups] = await Promise.all([
+    const [cfg, days, live, visits, routes, events, sups, vrep, mrep] = await Promise.all([
       q(sb.from('field_config').select('*')),
       q(sb.from('field_days').select('*').gte('day', a).lte('day', b).order('day')),
       withToday ? q(sb.from('field_live').select('*')) : { data: [] },
@@ -77,11 +105,15 @@ const FIELD = {
       withToday ? q(sb.from('field_routes').select('agent_id,agent_name,supervisor_id,stats,stops').eq('day', t)) : { data: [] },
       withToday ? q(sb.from('field_events').select('id,supervisor_id,kind,minutes,text,created_at').eq('day', t).order('id', { ascending: false }).limit(200)) : { data: [] },
       FIELD.sups(),
+      // the agents' reports to the team bot (RLS: a supervisor gets only his agents); no table / no right — the page works without them
+      q(sb.from('team_visit_reports').select('id,agent,user_id,day,client,crm_client,planned,started_at,ended_at,minutes,facts,status,transcript,data,flags,asked_at,done_at').gte('day', a).lte('day', b).order('started_at')),
+      q(sb.from('team_reports').select('id,agent,user_id,day,about,status,transcript,data,facts,flags,checks,asked_at,done_at').gte('day', a).lte('day', b)),
     ]);
     const err = [live, visits].find(r => r.error)?.error; if (err) throw new Error(err.message || String(err));
     const scope = FIELD.scope(sups), f = rows => (rows || []).filter(r => FIELD.inScope(r, scope));
     const D = { range: [a, b], days: FIELD.daysOf([a, b]), withToday, scope, sups, cfg: cfg.data || [], noHistory: !!days.error,
-      live: f(live.data), visits: f(visits.data), routes: f(routes.data), events: f(events.data), rows: f(days.data) };
+      live: f(live.data), visits: f(visits.data), routes: f(routes.data), events: f(events.data), rows: f(days.data),
+      vr: vrep.error ? [] : vrep.data || [], mr: mrep.error ? [] : mrep.data || [] };
     // today without a GPS-history row yet (rebuilt every 15 min): the live visits stand in for it
     if (withToday) for (const l of D.live) {
       if (D.rows.some(r => r.day === t && r.device_id === l.device_id)) continue;
@@ -201,9 +233,37 @@ const FIELD = {
           <span class="fd-st"><b>${FIELD.wkm(r) != null ? Math.round(FIELD.wkm(r)) : '—'}</b><small>рабочих км</small></span></span></span>
         <span class="fd-ac-money"><span class="${L.orders ? 'ok' : ''}">заказы <b>${FIELD.money(L.orders)}</b></span><span class="${L.paid ? 'ok' : ''}">оплаты <b>${FIELD.money(L.paid)}</b></span>${L.rejections ? `<span class="bad">отказы <b>${L.rejections}</b></span>` : ''}${g.otherN ? `<span>стоял не у клиентов <b>${FIELD.mins(g.other)}</b></span>` : ''}</span>
         ${last.length ? `<span class="fd-ac-last">${last.map(s => `<span><i class="${FIELD.kind(s)}"></i>${FIELD.hm(s.a)} ${esc(s.name)} · ${FIELD.mins(FIELD.stopMs(s))}</span>`).join('')}</span>` : '<span class="fd-ac-last mut">визитов к клиентам сегодня ещё нет</span>'}
-        <span class="fd-ac-more">Подробнее →</span></button>` };
+        ${FIELD.repLine(D, l.device_id, t)}
+        <span class="fd-ac-more">Карта, визиты и отчёты →</span></button>` };
     }).sort((x, y) => x.o - y.o || x.t - y.t);
-    return `<section class="fd-sec fd-nowsec"><h3>Сейчас <small>карточка — сегодняшний день агента; нажмите, чтобы открыть подробно</small></h3><div class="fd-acgrid">${cards.map(c => c.html).join('')}</div></section>`;
+    return `<section class="fd-sec fd-nowsec"><h3>Сейчас <small>нажмите на агента — ниже откроется его день: карта, визиты к клиентам и его отчёты</small></h3><div class="fd-acgrid">${cards.map(c => c.html).join('')}</div></section>`;
+  },
+  repLine(D, devId, day) {
+    const R = FIELD.reps(D, devId, day), ms = FIELD.moState(R.m), vs = R.vr.filter(v => v.status !== 'skipped');
+    const ans = vs.filter(v => v.status === 'done' || v.status === 'absent').length;
+    return `<span class="fd-ac-rep"><span class="fd-rb ${ms[0]}">утренний отчёт: ${esc(ms[1])}</span><span class="fd-rb ${vs.length && ans < vs.length ? 'wait' : vs.length ? 'good' : 'mut'}">отчёты о визитах: ${vs.length ? `${ans} из ${vs.length}` : 'нет'}</span></span>`;
+  },
+  // a past day: the same cards, without «now»
+  dayCards(D) {
+    if (D.withToday) return '';
+    const day = D.range[0];
+    const cards = D.agents.map(a => {
+      const r = D.rows.find(x => x.device_id === a.id && x.day === day); if (!r) return '';
+      const g = FIELD.agg([r]), L = r.linko || {}, last = (r.stops || []).filter(FIELD.isClient);
+      return `<button type="button" class="fd-ac past" data-fda="${esc(a.id)}" data-day="${day}">
+        <span class="fd-ac-top"><span class="fd-av" aria-hidden="true">${FIELD.initials(a.name)}</span><span class="fd-ac-name"><b>${esc(a.name)}</b>${a.linko ? `<small>${esc(a.linko)}</small>` : ''}</span><span class="fd-pill">${r.home_out ? FIELD.hm(r.home_out) : FIELD.hm(r.first_at)}–${r.home_in ? FIELD.hm(r.home_in) : FIELD.hm(r.last_at)}</span></span>
+        ${FIELD.miniLine(r, false)}
+        <span class="fd-ac-stats">${L.plan ? FIELD.ring(L.done || 0, L.plan) : ''}
+          <span class="fd-sts"><span class="fd-st"><b>${g.visits}</b><small>визитов</small></span>
+          <span class="fd-st"><b>${FIELD.mins(g.at)}</b><small>у клиентов</small></span>
+          <span class="fd-st"><b>${FIELD.wkm(r) != null ? Math.round(FIELD.wkm(r)) : '—'}</b><small>рабочих км</small></span></span></span>
+        <span class="fd-ac-money"><span class="${L.orders ? 'ok' : ''}">заказы <b>${FIELD.money(L.orders)}</b></span><span class="${L.paid ? 'ok' : ''}">оплаты <b>${FIELD.money(L.paid)}</b></span>${L.rejections ? `<span class="bad">отказы <b>${L.rejections}</b></span>` : ''}${g.otherN ? `<span>стоял не у клиентов <b>${FIELD.mins(g.other)}</b></span>` : ''}</span>
+        ${last.length ? `<span class="fd-ac-last">${last.slice(-3).reverse().map(s => `<span><i class="${FIELD.kind(s)}"></i>${FIELD.hm(s.a)} ${esc(s.name)} · ${FIELD.mins(FIELD.stopMs(s))}</span>`).join('')}</span>` : '<span class="fd-ac-last mut">визитов к клиентам не было</span>'}
+        ${FIELD.repLine(D, a.id, day)}
+        <span class="fd-ac-more">Карта, визиты и отчёты →</span></button>`;
+    }).filter(Boolean);
+    if (!cards.length) return '';
+    return `<section class="fd-sec fd-nowsec"><h3>Агенты · ${FIELD.dlabel(day, true)} <small>нажмите на агента — ниже откроется его день: карта, визиты к клиентам и его отчёты</small></h3><div class="fd-acgrid">${cards.join('')}</div></section>`;
   },
 
   // km for the fuel: per agent over the period (the whole day by GPS — from home and back home), with a cost estimate
@@ -227,7 +287,7 @@ const FIELD = {
         <td><input type="number" min="0" step="100" inputmode="numeric" data-fuel="${esc(x.a.id)}" data-k="price" value="${x.f.price ?? ''}" placeholder="за ${FIELD.FUEL[x.f.type || 'petrol'][1]}" aria-label="Цена топлива: ${esc(x.a.name)}"></td>
         <td><b>${x.cost != null ? UI.fmt0(Math.round(x.cost)) : '—'}</b></td></tr>`).join('')}
       </tbody><tfoot><tr><th scope="row">Итого</th><td></td><td><b>${UI.fmt0(Math.round(tot))}</b> км</td><td>${UI.fmt0(Math.round(totAll))} км</td><td colspan="5"></td><td><b>${totCost ? UI.fmt0(Math.round(totCost)) : '—'}</b></td></tr></tfoot></table></div>
-      <p class="mut fd-note">Рабочий пробег — поездки по GPS с 07:00 до 22:00: от выхода из дома до возвращения домой; поездка через границу 07:00 или 22:00 считается только своей частью внутри. «Всего за сутки» — весь пробег трекера за 00:00–24:00, вместе с личными поездками. Расходы считаются по рабочему пробегу. Для периода плана нажмите «План 16–15». Расход и цену впишите один раз — они запомнятся на этом устройстве для каждого агента. Сегодняшний пробег обновляется каждые 15 минут.</p></section>`;
+      <p class="mut fd-note">Рабочий пробег — поездки по GPS с 07:00 до 22:00: от выхода из дома до возвращения домой; поездка через границу 07:00 или 22:00 считается только своей частью внутри. «Всего за сутки» — весь пробег трекера за 00:00–24:00, вместе с личными поездками. Расходы считаются по рабочему пробегу. Расход и цену впишите один раз — они запомнятся на этом устройстве для каждого агента. Сегодняшний пробег обновляется каждые 15 минут.</p></section>`;
   },
 
   // the agent opened: his numbers over the period and, over several days, km and visits by day
@@ -272,8 +332,10 @@ const FIELD = {
     const days = D.days.filter(d => D.rows.some(x => x.device_id === devId && x.day === d));
     const nav = days.length > 1 ? `<div class="fd-dnav" role="group" aria-label="День">${days.map(d => `<button type="button" class="fd-chip ${d === day ? 'on' : ''}" data-fda="${esc(devId)}" data-day="${d}" aria-pressed="${d === day}">${FIELD.dlabel(d)}</button>`).join('')}</div>` : '';
     const head = `<div class="fd-dhead"><div class="fd-dname"><span class="fd-av" aria-hidden="true">${FIELD.initials(a?.name)}</span><span><h3>${esc(a?.name || '')}</h3>${a?.linko ? `<small class="mut">${esc(a.linko)}</small>` : ''}</span></div><button type="button" class="btn gray sm" id="fdClose">${FIELD.ic('x')} Закрыть</button></div>`;
-    const agentBox = FIELD.agentBlock(D, devId);
-    if (!r) return `<section class="fd-sec fd-day" id="fdDay">${head}${agentBox}${nav}<p class="mut">За этот день данных нет.</p></section>`;
+    const agentBox = FIELD.agentBlock(D, devId), R = FIELD.reps(D, devId, day), ms = FIELD.moState(R.m), hasRpt = typeof RPT !== 'undefined';
+    // the morning report: a button that unfolds it right here
+    const mo = hasRpt ? `<details class="fd-mo" id="fdMo"${FIELD.st.mo ? ' open' : ''}><summary><span class="fd-mob">${FIELD.ic('sun')} Утренний отчёт</span><span class="fd-rb ${ms[0]}">${esc(ms[1])}</span>${FIELD.ic('chev', 'fd-i fd-chev')}</summary><div class="rp">${RPT.morning(R.m)}</div></details>` : '';
+    if (!r) return `<section class="fd-sec fd-day" id="fdDay">${head}${mo}${agentBox}${nav}<p class="mut">За этот день данных GPS нет.</p>${FIELD.restReps(R.vr)}</section>`;
     const k = FIELD.agg([r]), L = r.linko || {};
     const T0 = 7 * 60, T1 = 21 * 60, pos = t => Math.min(100, Math.max(0, (FIELD.minOfDay(t) - T0) / (T1 - T0) * 100));
     const stops = (r.stops || []).filter(s => FIELD.minOfDay(s.b) > T0 && FIELD.minOfDay(s.a) < T1);
@@ -281,16 +343,27 @@ const FIELD = {
       ${[8, 10, 12, 14, 16, 18, 20].map(h => `<i class="fd-hr" style="left:${((h * 60 - T0) / (T1 - T0) * 100).toFixed(2)}%"><span>${h}</span></i>`).join('')}
       ${stops.map(s => `<b class="fd-seg ${FIELD.kind(s)}" style="left:${pos(s.a).toFixed(2)}%;width:${Math.max(0.6, pos(s.b) - pos(s.a)).toFixed(2)}%" title="${FIELD.hm(s.a)}–${FIELD.hm(s.b)} ${esc(s.name || 'не у клиента')}"></b>`).join('')}
     </div><div class="fd-legend"><span><i class="sale"></i>заказ или оплата</span><span><i class="client"></i>клиент без итога</span><span><i class="rej"></i>отказ</span><span><i class="other"></i>стоял не у клиента</span><span><i class="drive"></i>в пути</span></div>`;
+    const P = FIELD.pair(stops, R.vr);
     const list = stops.map((s, i) => {
       const ms = FIELD.stopMs(s), outs = (s.out || []).map(t => { const [c, w] = FIELD.OUT[t.type] || ['', t.type]; return `<span class="fd-out ${c}">${w}: ${esc(String(t.text).replace(/^Оформили заказ |^Оплатили |^Отказ: |^Обслуживание заняло /, ''))}</span>`; }).join('');
-      return `<li class="${FIELD.kind(s)}"><span class="fd-n">${i + 1}</span><span class="fd-t">${FIELD.hm(s.a)}–${FIELD.hm(s.b)}</span><span class="fd-c">${FIELD.isClient(s) ? `<b>${esc(s.name)}</b>${s.planned ? ' <em class="fd-tag">маршрут</em>' : ' <em class="fd-tag out">вне маршрута</em>'}` : `<span class="mut">${r.first_at && Date.parse(s.a) < Date.parse(r.first_at) - 60000 ? 'до первой поездки' : r.last_at && Date.parse(s.b) > Date.parse(r.last_at) + 60000 ? 'после последней поездки' : 'стоял не у клиента'}</span>`}</span><span class="fd-d ${FIELD.isClient(s) && ms >= 45 * 60000 ? 'neg' : ''}">${FIELD.mins(ms)}</span>${outs ? `<span class="fd-outs">${outs}</span>` : FIELD.isClient(s) ? `<span class="fd-outs mut">${Date.now() - Date.parse(s.b) > 2 * 3600000 ? 'в LINKO ничего не отмечено' : 'ждём, что отметят в LINKO'}</span>` : ''}</li>`;
+      const v = P.byStop.get(i), res = v && hasRpt ? RPT.result(v) : null;
+      const row = `<span class="fd-n">${i + 1}</span><span class="fd-t">${FIELD.hm(s.a)}–${FIELD.hm(s.b)}</span><span class="fd-c">${FIELD.isClient(s) ? `<b>${esc(s.name)}</b>${s.planned ? ' <em class="fd-tag">маршрут</em>' : ' <em class="fd-tag out">вне маршрута</em>'}` : `<span class="mut">${r.first_at && Date.parse(s.a) < Date.parse(r.first_at) - 60000 ? 'до первой поездки' : r.last_at && Date.parse(s.b) > Date.parse(r.last_at) + 60000 ? 'после последней поездки' : 'стоял не у клиента'}</span>`}</span><span class="fd-d ${FIELD.isClient(s) && ms >= 45 * 60000 ? 'neg' : ''}">${FIELD.mins(ms)}</span>${outs ? `<span class="fd-outs">${outs}</span>` : FIELD.isClient(s) ? `<span class="fd-outs mut">${Date.now() - Date.parse(s.b) > 2 * 3600000 ? 'в LINKO ничего не отмечено' : 'ждём, что отметят в LINKO'}</span>` : ''}${FIELD.isClient(s) ? `<span class="fd-rp">${res ? `<span class="fd-rb ${res[0]}">отчёт агента: ${esc(res[1])}</span><span class="fd-rp-go">подробно ${FIELD.ic('chev', 'fd-i fd-chev')}</span>` : '<span class="fd-rb mut">отчёта агента нет</span>'}</span>` : ''}`;
+      if (!res) return `<li class="${FIELD.kind(s)}"><div class="fd-sg">${row}</div></li>`;
+      return `<li class="${FIELD.kind(s)} has"><details data-fdv="${v.id}"${FIELD.st.open[v.id] ? ' open' : ''}><summary class="fd-sg">${row}</summary><div class="fd-rep rp">${RPT.visitDetail(v)}</div></details></li>`;
     }).join('');
-    return `<section class="fd-sec fd-day" id="fdDay">${head}${agentBox}<h4 class="fd-h4">День: ${FIELD.dlabel(day, true)}</h4>${nav}
+    return `<section class="fd-sec fd-day" id="fdDay">${head}${mo}${agentBox}<h4 class="fd-h4">День: ${FIELD.dlabel(day, true)}</h4>${nav}
       <div class="fd-dstats"><span>визитов <b>${k.visits}</b></span><span>у клиентов <b>${FIELD.mins(k.at)}</b></span><span>не у клиентов <b>${FIELD.mins(k.other)}</b></span><span>в пути <b>${r.move_s ? FIELD.mins(r.move_s * 1000) : '—'}</b></span><span>рабочий пробег <b>${FIELD.wkm(r) != null ? Math.round(FIELD.wkm(r)) + ' км' : '—'}</b>${r.km != null && r.work_km != null ? ` <small class="mut">(за сутки ${Math.round(r.km)})</small>` : ''}</span>${r.home_out ? `<span>вышел из дома <b>${FIELD.hm(r.home_out)}</b></span><span>${r.home_in ? `вернулся домой <b>${FIELD.hm(r.home_in)}</b>` : '<b>домой до 22:00 не вернулся</b>'}</span>` : `<span>движение <b>${FIELD.hm(r.first_at)}–${FIELD.hm(r.last_at)}</b></span>`}${L.plan ? `<span>маршрут LINKO <b>${L.done || 0}/${L.plan}</b></span><span>заказы <b>${FIELD.money(L.orders)}</b></span><span>оплаты <b>${FIELD.money(L.paid)}</b></span>${L.rejections ? `<span>отказы <b>${L.rejections}</b></span>` : ''}` : ''}</div>
       ${bar}
+      <h4 class="fd-h4">Визиты <small class="mut">нажмите на клиента — откроется отчёт агента: о чём говорили, что предложил, что ответил клиент</small></h4>
       <div class="fd-dgrid"><ol class="fd-stops">${list || '<li class="mut">Остановок нет.</li>'}</ol><div class="fd-map" id="fdMap" role="region" aria-label="Карта остановок"></div></div>
-      ${r.live ? '<p class="mut fd-note">Пока показаны визиты, найденные в течение дня; полная картина по GPS-истории (пробег, остановки не у клиентов) обновляется каждые 15 минут.</p>' : ''}
-      <p class="mut fd-note">О чём агент говорил с клиентом, узнать нельзя: LINKO не передаёт записи разговоров.</p></section>`;
+      ${FIELD.restReps(P.rest)}
+      ${r.live ? '<p class="mut fd-note">Пока показаны визиты, найденные в течение дня; полная картина по GPS-истории (пробег, остановки не у клиентов) обновляется каждые 15 минут.</p>' : ''}</section>`;
+  },
+
+  // reports with no GPS stop to sit on (the tracker slept, or the agent answered from elsewhere)
+  restReps(vr) {
+    if (!vr.length || typeof RPT === 'undefined') return '';
+    return `<div class="rp fd-rest"><section class="rp-card"><div class="rp-ch"><h3>${RPT.i('store')}Отчёты о визитах без отметки GPS</h3><span class="rp-sub">${vr.length}</span></div><ol class="rp-feed">${vr.map(v => RPT.visit(v, false)).join('')}</ol></section></div>`;
   },
 
   async drawMap(D, devId, day) {
@@ -446,12 +519,12 @@ const FIELD = {
 .fd-legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--text-2,var(--muted));margin:0 0 14px}.fd-legend i{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-2px;margin-right:4px}
 .fd-legend .drive{background:repeating-linear-gradient(90deg,transparent 0 3px,color-mix(in srgb,var(--text-2,#888) 35%,transparent) 3px 5px);border:1px solid var(--line)}
 .fd-dgrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:14px;align-items:start}@media (max-width:900px){.fd-dgrid{grid-template-columns:1fr}}
-.fd-map{height:min(600px,70vh);min-height:420px;border-radius:12px;overflow:hidden;background:var(--fill)}
+.fd-map{height:min(600px,70vh);min-height:420px;border-radius:12px;overflow:hidden;background:var(--fill);position:sticky;top:12px}@media (max-width:900px){.fd-map{position:relative;top:0}}
 .fd-map.fd-mapfs{position:fixed!important;inset:0;z-index:10000;width:auto;height:auto;min-height:0;border-radius:0}
 html.fd-noscroll,html.fd-noscroll body{overflow:hidden}
 .fd-fsctl a{display:flex;align-items:center;justify-content:center;color:#333}.fd-fsctl svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
-.fd-stops{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px;max-height:min(600px,70vh);overflow:auto}
-.fd-stops li{display:grid;grid-template-columns:22px auto minmax(0,1fr) auto;gap:2px 10px;align-items:baseline;padding:8px 10px;border-radius:10px;background:var(--fill);border-left:4px solid transparent;font-size:14px}
+.fd-stops{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+.fd-stops li{border-radius:10px;background:var(--fill);border-left:4px solid transparent;font-size:14px}.fd-stops li.mut{padding:8px 10px}
 .fd-stops li.sale{border-left-color:var(--st-good)}.fd-stops li.client{border-left-color:var(--tint)}.fd-stops li.rej{border-left-color:var(--st-crit)}.fd-stops li.other{border-left-color:#8e8e93}
 .fd-n{font-size:12px;color:var(--text-2,var(--muted));font-variant-numeric:tabular-nums}.fd-t{font-variant-numeric:tabular-nums;color:var(--text-2,var(--muted));font-size:13px}.fd-c{overflow-wrap:anywhere}.fd-d{font-variant-numeric:tabular-nums}
 .fd-outs{grid-column:2/-1;display:flex;flex-wrap:wrap;gap:4px 8px;font-size:13px}
@@ -496,6 +569,23 @@ html.fd-noscroll,html.fd-noscroll body{overflow:hidden}
 .fd-bars{display:flex;align-items:flex-end;gap:3px;height:130px;overflow-x:auto}.fd-bar1{all:unset;cursor:pointer;flex:1 0 18px;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;gap:2px}
 .fd-bar1 .b{width:100%;max-width:26px;border-radius:4px 4px 0 0;background:var(--tint);min-height:2px}.fd-bar1:hover .b{filter:brightness(1.2)}.fd-bar1:focus-visible{outline:2px solid var(--tint)}
 .fd-bar1 .v,.fd-bar1 .d{font-size:10px;font-variant-numeric:tabular-nums;color:var(--text-2,var(--muted))}
+.fd-cal{position:relative;display:inline-flex;align-items:center;gap:6px;font-size:14px;padding:8px 14px;border-radius:9px;min-height:38px;box-sizing:border-box;cursor:pointer}
+.fd-cal.on{background:var(--card);box-shadow:0 1px 3px rgba(0,0,0,.18);font-weight:600}.fd-cal:focus-within{outline:2px solid var(--tint);outline-offset:2px}
+.fd-cal input{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer;border:0;padding:0}
+.fd-rb{display:inline-flex;align-items:center;gap:4px;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap;background:var(--card-2,var(--fill));color:var(--text-2,var(--muted))}
+.fd-rb.good{background:var(--st-good-bg);color:var(--st-good-text)}.fd-rb.warn{background:var(--st-warn-bg);color:var(--st-warn-text)}.fd-rb.crit{background:var(--st-crit-bg);color:var(--st-crit-text)}.fd-rb.wait{background:var(--brand-50,var(--fill));color:var(--brand,var(--tint))}
+.fd-ac-rep{display:flex;flex-wrap:wrap;gap:6px}
+.fd-mo{margin:10px 0 4px}.fd-mo>summary{list-style:none;display:inline-flex;flex-wrap:wrap;align-items:center;gap:8px;cursor:pointer;padding:8px 14px;border-radius:12px;border:1px solid var(--line);background:var(--card);min-height:44px;box-sizing:border-box}
+.fd-mo>summary::-webkit-details-marker{display:none}.fd-mo>summary:hover{background:var(--fill)}.fd-mo>summary:focus-visible{outline:2px solid var(--tint);outline-offset:2px}
+.fd-mob{display:inline-flex;align-items:center;gap:6px;font-weight:700}.fd-mo[open]>summary{border-color:var(--tint)}.fd-mo>.rp{margin-top:10px}
+.fd-chev{width:16px;height:16px;transition:transform .15s}details[open]>summary .fd-chev{transform:rotate(180deg)}
+.fd-stops .fd-sg{display:grid;grid-template-columns:22px auto minmax(0,1fr) auto;gap:2px 10px;align-items:baseline;padding:8px 10px}
+.fd-stops li.has>details>summary{list-style:none;cursor:pointer;border-radius:10px}.fd-stops li.has>details>summary::-webkit-details-marker{display:none}
+.fd-stops li.has>details>summary:hover{background:color-mix(in srgb,var(--tint) 8%,transparent)}.fd-stops li.has>details>summary:focus-visible{outline:2px solid var(--tint);outline-offset:-2px}
+.fd-stops li.has>details[open]{background:var(--card);border-radius:0 10px 10px 0}
+.fd-rp{grid-column:2/-1;display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}.fd-rp-go{display:inline-flex;align-items:center;gap:2px;font-size:12px;font-weight:600;color:var(--tint)}
+.fd-rep{padding:4px 12px 14px 12px;gap:12px}.fd-rep .rp-dl{grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}
+.fd-rest{margin-top:14px}
 .fd-km input,.fd-km select{width:96px;min-height:34px}.fd-km tfoot th,.fd-km tfoot td{font-weight:600;border-top:2px solid var(--line)}
 @media (prefers-reduced-motion:reduce){.fd-now,.fd-seg-c button,.fd-ac{transition:none}.fd-now:hover,.fd-ac:hover{transform:none}.fd-ac.visit .fd-av{animation:none}}`;
     document.head.appendChild(s);
@@ -553,19 +643,28 @@ EXT_PAGES.field = async el => {
   clearInterval(FIELD.timer); clearInterval(FIELD.tick);
   FIELD.css();
   const S = FIELD.st;
-  S.period = FIELD.ls('period') || 'today';
-  const PER = [['today', 'Сегодня'], ['yesterday', 'Вчера'], ['7', '7 дней'], ['30', '30 дней'], ['plan', 'План 16–15'], ['custom', 'Период']];
+  S.period = ['today', 'yesterday'].includes(FIELD.ls('period')) ? FIELD.ls('period') : 'today';
+  const PER = [['today', 'Сегодня'], ['yesterday', 'Вчера']];
   el.innerHTML = `<div class="page-head"><div><h2>Пульс</h2><div class="sub" id="fdSub">Загружаю…</div></div>
     <div class="actions"><button class="btn gray" id="fdBell" type="button" hidden>${FIELD.ic('bell')} Уведомления</button><button class="btn gray" id="fdSet" type="button" hidden>${FIELD.ic('gear')} Настройки</button><a class="btn gray" href="#/gps">${FIELD.ic('map')} Карта</a></div></div>
-    <div class="fd-bar"><div class="fd-seg-c" role="group" aria-label="Период">${PER.map(([v, t]) => `<button type="button" data-p="${v}" aria-pressed="${S.period === v}">${t}</button>`).join('')}</div>
-      <span id="fdCustom" ${S.period === 'custom' ? '' : 'hidden'}><input type="date" id="fdFrom" aria-label="С какого дня"> – <input type="date" id="fdTo" aria-label="По какой день"></span>
+    <div class="fd-bar"><div class="fd-seg-c" role="group" aria-label="День">${PER.map(([v, t]) => `<button type="button" data-p="${v}" aria-pressed="${S.period === v}">${t}</button>`).join('')}
+      <label class="fd-cal" id="fdCal">${FIELD.ic('cal')}<span id="fdCalT">Календарь</span><input type="date" id="fdDayPick" aria-label="Выбрать день в календаре"></label></div>
       <select id="fdAgent" aria-label="Агент"><option value="">Все агенты</option></select>
       <select id="fdScope" hidden aria-label="Чьи агенты"></select></div>
     <div id="fdBody"></div>`;
-  const t = FIELD.today();
-  for (const id of ['#fdFrom', '#fdTo']) $(id, el).max = t;
-  $('#fdFrom', el).value = S.from || FIELD.addDays(t, -6); $('#fdTo', el).value = S.to || t;
-  if (!S.from) S.from = $('#fdFrom', el).value; if (!S.to) S.to = $('#fdTo', el).value;
+  const t = FIELD.today(), pick = $('#fdDayPick', el);
+  pick.max = t;
+  // the calendar button shows the chosen day; «Сегодня» / «Вчера» light up when the day is one of them
+  const showDay = () => {
+    const [d] = FIELD.range();
+    pick.value = d;
+    el.querySelectorAll('[data-p]').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.p === S.period)));
+    $('#fdCal', el).classList.toggle('on', S.period === 'day');
+    $('#fdCalT', el).textContent = S.period === 'day' ? FIELD.dlabel(d) : 'Календарь';
+  };
+  showDay();
+  // a click on the label opens the native date picker where the browser lets us
+  $('#fdCal', el).addEventListener('click', e => { if (e.target !== pick) { e.preventDefault(); try { pick.showPicker(); } catch { pick.focus(); pick.click(); } } });
   const bell = $('#fdBell', el);
   if ('Notification' in window && Notification.permission === 'default') {
     bell.hidden = false;
@@ -587,6 +686,7 @@ EXT_PAGES.field = async el => {
     $('#fdAgent', el).innerHTML = `<option value="">Все агенты (${D.agents.length})</option>${D.agents.map(a => `<option value="${esc(a.id)}" ${a.id === S.agent ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}`;
     $('#fdSet', el).hidden = !D.cfg.length;
     const [a, b] = D.range;
+    if (typeof RPT !== 'undefined') RPT.css();
     const view = { ...D, agents: S.agent ? D.agents.filter(x => x.id === S.agent) : D.agents, rows: S.agent ? D.rows.filter(r => r.device_id === S.agent) : D.rows, live: S.agent ? D.live.filter(r => r.device_id === S.agent) : D.live };
     $('#fdSub', el).textContent = `${a === b ? FIELD.dlabel(a, true) : FIELD.dlabel(a) + ' – ' + FIELD.dlabel(b)} · агентов: ${view.agents.length}${D.withToday ? ' · «Сейчас» обновляется каждые 30 секунд' : ''}`;
     // the opened day: a click, or the last day of the agent picked above
@@ -594,7 +694,7 @@ EXT_PAGES.field = async el => {
     if (!focus && S.agent) { const last = [...D.days].reverse().find(d => view.rows.some(r => r.day === d)); if (last) focus = { device: S.agent, day: last }; }
     const body = $('#fdBody', el), keep = soft ? window.scrollY : null;
     const empty = !view.agents.length ? UI.empty('Агентов не видно', FIELD.isMgr() ? 'Выберите выше, чьих агентов показать, или другой период.' : 'За этот период данных нет, или за вами пока не закреплены агенты с GPS.') : '';
-    body.innerHTML = empty || `${FIELD.nowCards(view)}${focus ? FIELD.dayView(D, focus.device, focus.day) : ''}${FIELD.table(view)}${FIELD.mileage(view)}${FIELD.heat(view)}${FIELD.feed(view)}
+    body.innerHTML = empty || `${FIELD.nowCards(view)}${FIELD.dayCards(view)}${focus ? FIELD.dayView(D, focus.device, focus.day) : ''}${FIELD.table(view)}${FIELD.mileage(view)}${FIELD.feed(view)}
       ${D.noHistory ? '<p class="mut fd-note">История по дням (вчера, неделя, месяц) ещё не подключена — видно только сегодня.</p>' : ''}`;
     FIELD.paintTimers(body);
     if (focus) FIELD.drawMap(D, focus.device, focus.day);
@@ -606,11 +706,16 @@ EXT_PAGES.field = async el => {
   };
   el.addEventListener('click', e => {
     const p = e.target.closest('[data-p]');
-    if (p) { S.period = p.dataset.p; FIELD.ls('period', S.period); el.querySelectorAll('[data-p]').forEach(x => x.setAttribute('aria-pressed', String(x === p))); $('#fdCustom', el).hidden = S.period !== 'custom'; S.focus = null; draw(); return; }
+    if (p) { S.period = p.dataset.p; FIELD.ls('period', S.period); S.focus = null; showDay(); draw(); return; }
     const c = e.target.closest('[data-fda]');
     if (c && D) { openDay(c.dataset.fda, c.dataset.day); return; }
     if (e.target.closest('#fdClose')) { S.focus = null; S.agent = ''; draw(); }
   });
+  // remember which reports are unfolded, so a redraw keeps them open
+  el.addEventListener('toggle', e => {
+    const v = e.target.closest?.('[data-fdv]'); if (v) { FIELD.st.open[v.dataset.fdv] = v.open; return; }
+    if (e.target.id === 'fdMo') FIELD.st.mo = e.target.open;
+  }, true);
   el.addEventListener('change', e => {
     const f = e.target.closest('[data-fuel]'); if (!f) return;
     const id = f.dataset.fuel, cur = FIELD.fuelOf(id);
@@ -618,8 +723,12 @@ EXT_PAGES.field = async el => {
     try { localStorage.setItem('fd_fuel_' + id, JSON.stringify(cur)); } catch { /* private mode */ }
     draw(true);
   });
-  $('#fdFrom', el).onchange = e => { S.from = e.target.value; S.focus = null; draw(); };
-  $('#fdTo', el).onchange = e => { S.to = e.target.value; S.focus = null; draw(); };
+  pick.onchange = e => {
+    const d = e.target.value; if (!d) return;
+    S.day = d > t ? t : d; S.period = S.day === FIELD.today() ? 'today' : S.day === FIELD.addDays(FIELD.today(), -1) ? 'yesterday' : 'day';
+    if (S.period !== 'day') FIELD.ls('period', S.period);
+    S.focus = null; showDay(); draw();
+  };
   $('#fdAgent', el).onchange = e => { S.agent = e.target.value; S.focus = null; draw(); };
   $('#fdScope', el).onchange = e => { FIELD.ls('scope', e.target.value); S.agent = ''; S.focus = null; draw(); };
   $('#fdSet', el).onclick = () => D && FIELD.settings(D, draw);
