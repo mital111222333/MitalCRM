@@ -378,7 +378,9 @@ window.EXT_PAGES.kb = async el => {
     UI.csv('база-клиентов-' + UI.localDate(Date.now()), rows);
   };
   if (!P.c && !KB.q && matchMedia('(min-width: 900px)').matches) q.focus();
-  if (P.c) window.scrollTo(0, 0);
+  // to the top only when another dossier opens: the 30-second live redraw of the same dossier keeps where you read
+  if (P.c && P.c !== KB.shownC) window.scrollTo(0, 0);
+  KB.shownC = P.c || null;
 
   draw(); // the saved copy at once, then the fresh rows from the base
   if (!KB.busy) { KB.busy = true; try { await KB.pull(); } finally { KB.busy = false; } if (document.body.contains(body)) { list = KB.build(d); draw(); } }
