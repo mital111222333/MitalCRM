@@ -248,3 +248,48 @@ export function msgExit(who: string, v: Visit, outcome: Task[] | null, final: bo
     : final ? '\n❔ В LINKO по этому клиенту ничего не отмечено' : '\n⏳ Жду, что агент отметит в LINKO…';
   return head + res;
 }
+
+// ---------- money of the agent's day, exactly as LINKO's lists (02.12 audit) ----------
+// The route stats of market/detail_plan (order_total_price, client_transaction_total_price) are a snapshot: they keep
+// orders cancelled later (status 4), orders edited after the day, and payments the team moved to the 15th in LINKO —
+// the «Пульс» showed $46 312 of orders for 16.11–02.12 where LINKO has $39 585. The lists of linko-fast.json
+// (sales/order, sales/client_transaction; every 5 min, the whole plan period) are what LINKO reports show, so the money
+// of every day is counted from them and recounted on each sync — a later change in LINKO reaches past days too.
+// Order: created_date (Tashkent) and its creator; a cancelled one (status 4 / «отмен») does not count.
+// Payment: client_transaction type 1 (money taken from the client) by its user; type 3 = return credit; type 4 = the
+// order's own debit (not money). Only USD rows (the CRM works in dollars; another currency would be a different number).
+export type DayMoney = { orders: number; orders_n: number; paid: number; paid_n: number; returns: number };
+const r2 = (v: number) => Math.round(v * 100) / 100;
+const usd = (c: unknown) => !c || /usd|\$|долл/i.test(String(c));
+const dead = (s: unknown) => { const t = String(s ?? '').trim().toLowerCase(); return t === '4' || /cancel|reject|отмен|отклон/.test(t); };
+const nn = (s: unknown) => norm(s).replace(/\s+/g, ' ');
+const who = (o: any) => nn([o?.['user.first_name'], o?.['user.second_name']].filter(Boolean).join(' '));
+export const moneyKey = (day: string, name: string) => day + '|' + nn(name);
+export function moneyOf(data: any): Map<string, DayMoney> {
+  const out = new Map<string, DayMoney>();
+  const at = (day: string, n: string) => { const k = day + '|' + n; let m = out.get(k); if (!m) out.set(k, m = { orders: 0, orders_n: 0, paid: 0, paid_n: 0, returns: 0 }); return m; };
+  for (const o of Array.isArray(data?.orders) ? data.orders : []) {
+    const day = String(o?.created_date || '').slice(0, 10), n = who(o);
+    if (!/^\d{4}-\d\d-\d\d$/.test(day) || !n || dead(o.status) || !usd(o['currency.name'])) continue;
+    const m = at(day, n); m.orders += +o.total_price || 0; m.orders_n++;
+  }
+  for (const p of Array.isArray(data?.pays) ? data.pays : []) {
+    const day = String(p?.created_date || '').slice(0, 10), n = who(p), t = +p.type;
+    if (!/^\d{4}-\d\d-\d\d$/.test(day) || !n || !usd(p['currency.name'])) continue;
+    if (t === 1) { const m = at(day, n); m.paid += +p.amount || 0; m.paid_n++; } else if (t === 3 && !Array.isArray(data?.returns)) at(day, n).returns += +p.amount || 0;
+  }
+  // returns: the list sales/order_return by its responsible agent (equals LINKO's order_return_fact per agent; the type-3
+  // credits are booked under another user for some returns — Qahramonjon 4 527 vs LINKO 6 123 on 02.12)
+  for (const x of Array.isArray(data?.returns) ? data.returns : []) {
+    const day = String(x?.created_date || '').slice(0, 10), n = nn([x?.['responsible_agent.first_name'], x?.['responsible_agent.second_name']].filter(Boolean).join(' '));
+    if (!/^\d{4}-\d\d-\d\d$/.test(day) || !n || dead(x.status) || !usd(x['currency.name'])) continue;
+    at(day, n).returns += +x.total_price || 0;
+  }
+  for (const m of out.values()) { m.orders = r2(m.orders); m.paid = r2(m.paid); m.returns = r2(m.returns); }
+  return out;
+}
+// the LINKO block of a field_days row / field_routes stats with the money taken from the lists (plan, done, rejections stay)
+export function withMoney(stats: any, m: DayMoney | undefined, src: { from: string; at: string }): any {
+  const z = m || { orders: 0, orders_n: 0, paid: 0, paid_n: 0, returns: 0 };
+  return { ...(stats || {}), orders: z.orders, orders_n: z.orders_n, paid: z.paid, paid_n: z.paid_n, returns: z.returns, money_src: 'lists', money_at: src.at };
+}

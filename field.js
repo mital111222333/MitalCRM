@@ -141,14 +141,14 @@ const FIELD = {
   inWork: s => { const a = FIELD.minOfDay(s.a), b = FIELD.minOfDay(s.b); return b > 7 * 60 && a < 21 * 60 && FIELD.stopMs(s) < 6 * 3600000; },
   kind: s => (!FIELD.isClient(s) ? 'other' : (s.out || []).some(t => t.type === 'order' || t.type === 'payment') ? 'sale' : (s.out || []).some(t => t.type === 'rejection') ? 'rej' : 'client'),
   agg(rows) {
-    const k = { visits: 0, clients: new Set(), at: 0, other: 0, otherN: 0, km: 0, kmKnown: false, orders: 0, paid: 0, rej: 0, long: 0, out: 0, noRes: 0, days: new Set(), firsts: [], lasts: [] };
+    const k = { visits: 0, clients: new Set(), at: 0, other: 0, otherN: 0, km: 0, kmKnown: false, orders: 0, ordersN: 0, paid: 0, rej: 0, long: 0, out: 0, noRes: 0, days: new Set(), firsts: [], lasts: [] };
     for (const r of rows) {
       k.days.add(r.day);
       if (FIELD.wkm(r) != null) { k.km += FIELD.wkm(r) || 0; k.kmKnown = true; }
       if (r.first_at) k.firsts.push(FIELD.minOfDay(r.first_at));
       if (r.last_at) k.lasts.push(FIELD.minOfDay(r.last_at));
       const L = r.linko || {};
-      k.orders += +L.orders || 0; k.paid += +L.paid || 0; k.rej += +L.rejections || 0;
+      k.orders += +L.orders || 0; k.ordersN += +L.orders_n || 0; k.paid += +L.paid || 0; k.rej += +L.rejections || 0;
       for (const s of r.stops || []) {
         const ms = FIELD.stopMs(s);
         // not at a client: only between the first and the last move of the day (the morning and the evening are at home)
@@ -176,7 +176,7 @@ const FIELD = {
       ${tile('Визитов дольше 30 мин', k.long, '', k.long ? 'warn' : '')}
       ${tile('Стоял не у клиентов', FIELD.mins(k.other), k.otherN ? `${k.otherN} остановок` : '', k.other > 2 * 3600000 * n ? 'bad' : '')}
       ${tile('Рабочий пробег', k.kmKnown ? Math.round(k.km) + ' км' : '—', k.kmKnown && multi ? `${Math.round(k.km / n)} км в день` : '')}
-      ${tile('Заказы (LINKO)', FIELD.money(k.orders), k.rej ? `отказов: ${k.rej}` : '', 'ok')}
+      ${tile('Заказы (LINKO)', FIELD.money(k.orders), [k.ordersN ? `${k.ordersN} ${FIELD.plural(k.ordersN, 'заказ', 'заказа', 'заказов')}` : '', k.rej ? `отказов: ${k.rej}` : ''].filter(Boolean).join(' · '), 'ok')}
       ${tile('Оплаты (LINKO)', FIELD.money(k.paid), k.noRes ? `визитов без итога: ${k.noRes}` : '', 'ok')}
     </div>`;
   },
@@ -231,7 +231,7 @@ const FIELD = {
           <span class="fd-sts"><span class="fd-st"><b>${g.visits}</b><small>визитов</small></span>
           <span class="fd-st"><b>${FIELD.mins(g.at)}</b><small>у клиентов</small></span>
           <span class="fd-st"><b>${FIELD.wkm(r) != null ? Math.round(FIELD.wkm(r)) : '—'}</b><small>рабочих км</small></span></span></span>
-        <span class="fd-ac-money"><span class="${L.orders ? 'ok' : ''}">заказы <b>${FIELD.money(L.orders)}</b></span><span class="${L.paid ? 'ok' : ''}">оплаты <b>${FIELD.money(L.paid)}</b></span>${L.rejections ? `<span class="bad">отказы <b>${L.rejections}</b></span>` : ''}${g.otherN ? `<span>стоял не у клиентов <b>${FIELD.mins(g.other)}</b></span>` : ''}</span>
+        <span class="fd-ac-money"><span class="${L.orders ? 'ok' : ''}">заказы <b>${FIELD.money(L.orders)}</b>${L.orders_n ? ` <small>(${L.orders_n})</small>` : ''}</span><span class="${L.paid ? 'ok' : ''}">оплаты <b>${FIELD.money(L.paid)}</b></span>${L.rejections ? `<span class="bad">отказы <b>${L.rejections}</b></span>` : ''}${g.otherN ? `<span>стоял не у клиентов <b>${FIELD.mins(g.other)}</b></span>` : ''}</span>
         ${last.length ? `<span class="fd-ac-last">${last.map(s => `<span><i class="${FIELD.kind(s)}"></i>${FIELD.hm(s.a)} ${esc(s.name)} · ${FIELD.mins(FIELD.stopMs(s))}</span>`).join('')}</span>` : '<span class="fd-ac-last mut">визитов к клиентам сегодня ещё нет</span>'}
         ${FIELD.repLine(D, l.device_id, t)}
         <span class="fd-ac-more">Карта, визиты и отчёты →</span></button>` };
@@ -257,7 +257,7 @@ const FIELD = {
           <span class="fd-sts"><span class="fd-st"><b>${g.visits}</b><small>визитов</small></span>
           <span class="fd-st"><b>${FIELD.mins(g.at)}</b><small>у клиентов</small></span>
           <span class="fd-st"><b>${FIELD.wkm(r) != null ? Math.round(FIELD.wkm(r)) : '—'}</b><small>рабочих км</small></span></span></span>
-        <span class="fd-ac-money"><span class="${L.orders ? 'ok' : ''}">заказы <b>${FIELD.money(L.orders)}</b></span><span class="${L.paid ? 'ok' : ''}">оплаты <b>${FIELD.money(L.paid)}</b></span>${L.rejections ? `<span class="bad">отказы <b>${L.rejections}</b></span>` : ''}${g.otherN ? `<span>стоял не у клиентов <b>${FIELD.mins(g.other)}</b></span>` : ''}</span>
+        <span class="fd-ac-money"><span class="${L.orders ? 'ok' : ''}">заказы <b>${FIELD.money(L.orders)}</b>${L.orders_n ? ` <small>(${L.orders_n})</small>` : ''}</span><span class="${L.paid ? 'ok' : ''}">оплаты <b>${FIELD.money(L.paid)}</b></span>${L.rejections ? `<span class="bad">отказы <b>${L.rejections}</b></span>` : ''}${g.otherN ? `<span>стоял не у клиентов <b>${FIELD.mins(g.other)}</b></span>` : ''}</span>
         ${last.length ? `<span class="fd-ac-last">${last.slice(-3).reverse().map(s => `<span><i class="${FIELD.kind(s)}"></i>${FIELD.hm(s.a)} ${esc(s.name)} · ${FIELD.mins(FIELD.stopMs(s))}</span>`).join('')}</span>` : '<span class="fd-ac-last mut">визитов к клиентам не было</span>'}
         ${FIELD.repLine(D, a.id, day)}
         <span class="fd-ac-more">Карта, визиты и отчёты →</span></button>`;
@@ -313,7 +313,7 @@ const FIELD = {
         ${multi ? `<td>${k.nDays}</td>` : ''}<td><b>${k.visits}</b></td>${multi ? `<td>${(k.visits / k.nDays).toFixed(1)}</td>` : ''}<td>${k.clients.size}</td><td>${k.out || ''}</td><td>${FIELD.mins(k.at)}</td><td>${k.visits ? FIELD.mins(k.avg) : '—'}</td>
         <td class="${k.long ? 'neg' : ''}">${k.long || ''}</td><td class="${k.other > 2 * 3600000 * k.nDays ? 'neg' : ''}">${k.otherN ? FIELD.mins(k.other) : ''}</td><td>${k.kmKnown ? Math.round(k.km) : '—'}</td>
         <td>${FIELD.hhmm(k.first)}</td><td>${FIELD.hhmm(k.last)}</td><td>${k.orders ? FIELD.money(k.orders) : ''}</td><td>${k.paid ? FIELD.money(k.paid) : ''}</td><td>${k.rej || ''}</td><td class="${k.noRes ? 'neg' : ''}">${k.noRes || ''}</td></tr>`).join('')}
-    </tbody></table></div><p class="mut fd-note">«Начало» и «Конец» — первое и последнее движение по GPS (в среднем за дни периода). «Не у клиентов» — остановки дольше 2 минут с 7:00 до 21:00 там, где рядом нет ни одного клиента. «Без итога» — визиты, после которых за 2 часа в LINKO не появилось ни заказа, ни оплаты, ни отказа. Заказы и оплаты — суммы LINKO за день.</p></section>`;
+    </tbody></table></div><p class="mut fd-note">«Начало» и «Конец» — первое и последнее движение по GPS (в среднем за дни периода). «Не у клиентов» — остановки дольше 2 минут с 7:00 до 21:00 там, где рядом нет ни одного клиента. «Без итога» — визиты, после которых за 2 часа в LINKO не появилось ни заказа, ни оплаты, ни отказа. Заказы и оплаты — точно как в LINKO: заказы, оформленные агентом в этот день (отменённые не считаются), и деньги, принятые им от клиентов; пересчитываются каждые 15 минут за весь период, поэтому правки в LINKO доходят и до прошлых дней.</p></section>`;
   },
 
   heat(D) {
@@ -352,7 +352,7 @@ const FIELD = {
       return `<li class="${FIELD.kind(s)} has"><details data-fdv="${v.id}"${FIELD.st.open[v.id] ? ' open' : ''}><summary class="fd-sg">${row}</summary><div class="fd-rep rp">${RPT.visitDetail(v)}</div></details></li>`;
     }).join('');
     return `<section class="fd-sec fd-day" id="fdDay">${head}${mo}${agentBox}<h4 class="fd-h4">День: ${FIELD.dlabel(day, true)}</h4>${nav}
-      <div class="fd-dstats"><span>визитов <b>${k.visits}</b></span><span>у клиентов <b>${FIELD.mins(k.at)}</b></span><span>не у клиентов <b>${FIELD.mins(k.other)}</b></span><span>в пути <b>${r.move_s ? FIELD.mins(r.move_s * 1000) : '—'}</b></span><span>рабочий пробег <b>${FIELD.wkm(r) != null ? Math.round(FIELD.wkm(r)) + ' км' : '—'}</b>${r.km != null && r.work_km != null ? ` <small class="mut">(за сутки ${Math.round(r.km)})</small>` : ''}</span>${r.home_out ? `<span>вышел из дома <b>${FIELD.hm(r.home_out)}</b></span><span>${r.home_in ? `вернулся домой <b>${FIELD.hm(r.home_in)}</b>` : '<b>домой до 22:00 не вернулся</b>'}</span>` : `<span>движение <b>${FIELD.hm(r.first_at)}–${FIELD.hm(r.last_at)}</b></span>`}${L.plan ? `<span>маршрут LINKO <b>${L.done || 0}/${L.plan}</b></span><span>заказы <b>${FIELD.money(L.orders)}</b></span><span>оплаты <b>${FIELD.money(L.paid)}</b></span>${L.rejections ? `<span>отказы <b>${L.rejections}</b></span>` : ''}` : ''}</div>
+      <div class="fd-dstats"><span>визитов <b>${k.visits}</b></span><span>у клиентов <b>${FIELD.mins(k.at)}</b></span><span>не у клиентов <b>${FIELD.mins(k.other)}</b></span><span>в пути <b>${r.move_s ? FIELD.mins(r.move_s * 1000) : '—'}</b></span><span>рабочий пробег <b>${FIELD.wkm(r) != null ? Math.round(FIELD.wkm(r)) + ' км' : '—'}</b>${r.km != null && r.work_km != null ? ` <small class="mut">(за сутки ${Math.round(r.km)})</small>` : ''}</span>${r.home_out ? `<span>вышел из дома <b>${FIELD.hm(r.home_out)}</b></span><span>${r.home_in ? `вернулся домой <b>${FIELD.hm(r.home_in)}</b>` : '<b>домой до 22:00 не вернулся</b>'}</span>` : `<span>движение <b>${FIELD.hm(r.first_at)}–${FIELD.hm(r.last_at)}</b></span>`}${L.plan ? `<span>маршрут LINKO <b>${L.done || 0}/${L.plan}</b></span><span>заказы <b>${FIELD.money(L.orders)}</b>${L.orders_n ? ` <small>(${L.orders_n})</small>` : ''}</span><span>оплаты <b>${FIELD.money(L.paid)}</b></span>${L.rejections ? `<span>отказы <b>${L.rejections}</b></span>` : ''}` : ''}</div>
       ${bar}
       <h4 class="fd-h4">Визиты <small class="mut">нажмите на клиента — откроется отчёт агента: о чём говорили, что предложил, что ответил клиент</small></h4>
       <div class="fd-dgrid"><ol class="fd-stops">${list || '<li class="mut">Остановок нет.</li>'}</ol><div class="fd-map" id="fdMap" role="region" aria-label="Карта остановок"></div></div>

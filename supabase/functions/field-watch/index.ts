@@ -113,6 +113,8 @@ async function routesNow(cfg: any, st: any, now: number, day: string) {
     });
   }
   st.lv = { day, at: now, etag: r.etag, agents };
+  // money from LINKO's lists, not the route snapshot (cancelled orders out, fresh every 5 min)
+  try { const M = await moneyNow(); if (M) for (const x of rows) x.stats = F.withMoney(x.stats, M.map.get(F.moneyKey(day, x.agent_name)), M); } catch (e) { console.log('money', mask((e as Error).message)); }
   if (rows.length) { const { error } = await SB.from('field_routes').upsert(rows); if (error) console.log('routes', error.message); }
 }
 
@@ -255,6 +257,37 @@ async function ghGz(path: string): Promise<any | null> {
   const text = gz ? await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).text() : new TextDecoder().decode(buf);
   try { return JSON.parse(text); } catch { return null; }
 }
+// LINKO money lists (linko-fast.json: orders + payments of the whole plan period, every 5 min) → money of every agent-day.
+// `path` — another copy, e.g. the archive of a period's last day (archive/2026/11/2026-11-15/fast.json.gz).
+async function moneyNow(path = 'linko-fast.json'): Promise<{ map: Map<string, F.DayMoney>; from: string; to: string; at: string } | null> {
+  const j = path.endsWith('.gz') ? await ghGz(path) : (await ghRead(path)).json;
+  if (!j?.data || !Array.isArray(j.data.orders) || !Array.isArray(j.data.pays)) return null;
+  // returns live in linko-extra.json (every 30 min) — only when it covers the same period
+  const xp = path.replace(/fast\.json/, 'extra.json'), x = xp.endsWith('.gz') ? await ghGz(xp).catch(() => null) : (await ghRead(xp).catch(() => ({ json: null }))).json;
+  const returns = x?.from === j.from && Array.isArray(x?.data?.returns) ? x.data.returns : undefined;
+  return { map: F.moneyOf({ ...j.data, returns }), from: String(j.from || ''), to: String(j.to || ''), at: String(j.at || '') };
+}
+// recount the money of every saved day inside the lists' period: LINKO changes past days (cancelled orders, edited
+// orders, payments moved to the 15th), and «Пульс» must show what LINKO shows now, not what it showed that evening
+async function syncMoney(cfg: any, M: NonNullable<Awaited<ReturnType<typeof moneyNow>>>, today: string) {
+  if (!M.from || !M.to) return { synced: 0 };
+  const { data: rows, error } = await SB.from('field_days').select('day,device_id,agent_name,linko').eq('owner_id', cfg.owner_id).gte('day', M.from).lte('day', M.to);
+  if (error) throw new Error('money: ' + error.message);
+  let n = 0;
+  for (const r of rows || []) {
+    if (!r.agent_name) continue;
+    const L = F.withMoney(r.linko, M.map.get(F.moneyKey(r.day, r.agent_name)), M), o = r.linko || {};
+    if (o.money_src === 'lists' && o.orders === L.orders && o.paid === L.paid && o.returns === L.returns && o.orders_n === L.orders_n) continue;
+    const { error: e } = await SB.from('field_days').update({ linko: L }).eq('owner_id', cfg.owner_id).eq('day', r.day).eq('device_id', r.device_id);
+    if (e) console.log('money', r.day, r.device_id, e.message); else n++;
+  }
+  if (M.to >= today) {
+    const { data: rs } = await SB.from('field_routes').select('agent_id,agent_name,stats').eq('owner_id', cfg.owner_id).eq('day', today);
+    for (const r of rs || []) await SB.from('field_routes').update({ stats: F.withMoney(r.stats, M.map.get(F.moneyKey(today, r.agent_name)), M) }).eq('owner_id', cfg.owner_id).eq('day', today).eq('agent_id', r.agent_id);
+  }
+  return { synced: n };
+}
+
 const linkoStats = (stops: F.Stop[], s: any) => ({
   plan: stops.length, done: stops.filter(x => x.tasks.some(t => t.status === 'done')).length, orders: +s?.order_total_price || 0,
   paid: +s?.client_transaction_total_price || 0, returns: +s?.order_return_total_price || 0, rejections: stops.flatMap(x => x.tasks).filter(t => t.type === 'rejection').length,
@@ -276,6 +309,7 @@ async function history(cfg: any, day: string, now: number) {
   const { data: devs } = await SB.from('field_live').select('device_id,device_name,agent_id,agent_name,agent_user,supervisor_id').eq('owner_id', cfg.owner_id);
   const hide = new Set<string>((cfg.hide || []).map(String));
   const rows: any[] = [], errors: string[] = [];
+  const M = await moneyNow().catch(() => null), money = (name: string) => M && day >= M.from && day <= M.to ? M.map.get(F.moneyKey(day, name)) : undefined;
   for (const d of (devs || []).filter((x: any) => !hide.has(String(x.device_id)))) {
     try {
       const r = await fetch(`${st.gps.url}/api/get_history?lang=ru&user_api_hash=${encodeURIComponent(st.gps.hash)}&device_id=${encodeURIComponent(d.device_id)}&from_date=${day}&from_time=00:00&to_date=${day}&to_time=23:59`, { signal: AbortSignal.timeout(30000) });
@@ -291,12 +325,15 @@ async function history(cfg: any, day: string, now: number) {
       rows.push({
         owner_id: cfg.owner_id, day, device_id: d.device_id, device_name: d.device_name, agent_id: d.agent_id, agent_name: d.agent_id ? lv[d.agent_id]?.name || d.agent_name : d.agent_name,
         agent_user: d.agent_user, supervisor_id: d.supervisor_id, km: g.km, work_km: w.work_km, home_out: w.home_out, home_in: w.home_in, move_s: g.move_s, stop_s: g.stop_s, first_at: g.first_at, last_at: g.last_at, stops: g.stops,
-        linko: d.agent_id && lv[d.agent_id] ? linkoStats(lv[d.agent_id].stops, lv[d.agent_id].stats) : {}, updated_at: new Date(now).toISOString(),
+        linko: d.agent_id && lv[d.agent_id] ? (M && day >= M.from && day <= M.to ? F.withMoney(linkoStats(lv[d.agent_id].stops, lv[d.agent_id].stats), money(lv[d.agent_id].name), M) : linkoStats(lv[d.agent_id].stops, lv[d.agent_id].stats)) : {}, updated_at: new Date(now).toISOString(),
       });
     } catch (e) { errors.push(`${d.device_name}: ${mask((e as Error).message)}`); }
   }
   if (rows.length) { const { error } = await SB.from('field_days').upsert(rows); if (error) throw new Error('days: ' + error.message); }
-  return { owner: cfg.owner_id, day, devices: rows.length, linko: Object.keys(lv).length, errors };
+  // every rebuild of today also recounts the money of the whole period (LINKO edits past days)
+  let synced: any = null;
+  if (M && day === localDay(now)) try { synced = await syncMoney(cfg, M, day); } catch (e) { errors.push(mask((e as Error).message)); }
+  return { owner: cfg.owner_id, day, devices: rows.length, linko: Object.keys(lv).length, money: synced, errors };
 }
 
 // after the watched hours: open visits end at their last GPS point, without messages
@@ -312,6 +349,18 @@ Deno.serve(async req => {
   const { data: ok } = await SB.rpc('field_cron_check', { p: req.headers.get('x-field-cron') || '' });
   if (!ok) return json({ ok: false, error: 'forbidden' }, 403);
   const now = Date.now(), h = localHour(now);
+  // ?money=1 — recount the money of the current period now; ?money=YYYY-MM-DD — from the archived lists of that day
+  // (the last day of a closed period, e.g. 2026-11-15, recounts that whole period)
+  const md = u.searchParams.get('money');
+  if (md) {
+    if (md !== '1' && !/^\d{4}-\d{2}-\d{2}$/.test(md)) return json({ ok: false, error: 'bad day' }, 400);
+    const M = await moneyNow(md === '1' ? 'linko-fast.json' : `archive/${md.slice(0, 4)}/${md.slice(5, 7)}/${md}/fast.json.gz`);
+    if (!M) return json({ ok: false, error: 'no LINKO lists' }, 404);
+    const { data: cfgs } = await SB.from('field_config').select('*').eq('enabled', true);
+    const res: any[] = [];
+    for (const cfg of cfgs || []) { try { res.push({ owner: cfg.owner_id, from: M.from, to: M.to, ...(await syncMoney(cfg, M, localDay(now))) }); } catch (e) { res.push({ owner: cfg.owner_id, error: mask((e as Error).message) }); } }
+    return json({ ok: true, res });
+  }
   const hd = u.searchParams.get('history');
   if (hd) { // ?history=today | YYYY-MM-DD — rebuild that day from the GPS track (field_days)
     const day = hd === 'today' ? localDay(now) : hd;

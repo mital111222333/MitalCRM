@@ -182,3 +182,34 @@ test('messages escape names', () => {
   assert.match(F.msgEnter('A', v, T0 + 5 * 60000), /&lt;b&gt;x&lt;\/b&gt; &amp; y/);
   assert.match(F.msgAlert('A', v, 45, T0 + 45 * 60000, false), /^⚠️/);
 });
+
+test('money of the day from LINKO lists: cancelled orders out, only payments (type 1) are money, per creator and day', () => {
+  const data = {
+    orders: [
+      { created_date: '2026-11-23T10:00:00', status: '3', total_price: '840.00', 'currency.name': 'USD', 'user.first_name': "Xamroxo'ja", 'user.second_name': 'Abduvaliyev' },
+      { created_date: '2026-11-23T10:05:00', status: '4', total_price: '1164.24', 'currency.name': 'USD', 'user.first_name': "Xamroxo'ja", 'user.second_name': 'Abduvaliyev' },
+      { created_date: '2026-11-23T18:00:00', status: '3', total_price: '840.00', 'currency.name': 'USD', 'user.first_name': "Xamroxo'ja", 'user.second_name': 'Abduvaliyev' },
+      { created_date: '2026-11-24T09:00:00', status: '3', total_price: '100', 'currency.name': 'UZS', 'user.first_name': 'Adxamjon', 'user.second_name': 'Umarov' },
+    ],
+    pays: [
+      { created_date: '2026-11-23T12:00:00', type: 1, amount: '251.950207469', 'currency.name': 'USD', 'user.first_name': "Xamroxo'ja", 'user.second_name': 'Abduvaliyev' },
+      { created_date: '2026-11-23T12:00:00', type: 1, amount: '148.049792531', 'currency.name': 'USD', 'user.first_name': "Xamroxo'ja", 'user.second_name': 'Abduvaliyev' },
+      { created_date: '2026-11-23T10:00:00', type: 4, amount: '-840', 'currency.name': 'USD', 'user.first_name': "Xamroxo'ja", 'user.second_name': 'Abduvaliyev' },
+      { created_date: '2026-11-23T11:00:00', type: 3, amount: '675.12', 'currency.name': 'USD', 'user.first_name': "Xamroxo'ja", 'user.second_name': 'Abduvaliyev' },
+    ],
+  };
+  const m = F.moneyOf(data);
+  // the LINKO name in the route («Xamroxo'ja Abduvaliyev») and in the lists match through norm()
+  assert.deepEqual(m.get(F.moneyKey('2026-11-23', 'Xamroxoʻja  Abduvaliyev')), { orders: 1680, orders_n: 2, paid: 400, paid_n: 2, returns: 675.12 });
+  assert.equal(m.get(F.moneyKey('2026-11-24', 'Adxamjon Umarov')), undefined); // not dollars
+  const s = F.withMoney({ plan: 9, done: 4, orders: 3492.72, paid: 0, rejections: 1 }, m.get(F.moneyKey('2026-11-23', "Xamroxo'ja Abduvaliyev")), { from: '2026-11-16', at: 'x' });
+  assert.equal(s.orders, 1680); assert.equal(s.paid, 400); assert.equal(s.plan, 9); assert.equal(s.rejections, 1);
+  assert.deepEqual(F.withMoney({ plan: 3, orders: 50 }, undefined, { from: '', at: '' }).orders, 0); // nothing in LINKO that day = 0, not the stale snapshot
+});
+
+test('returns come from the returns list by the responsible agent when it is there', () => {
+  const m = F.moneyOf({ orders: [], pays: [{ created_date: '2026-12-02T09:00:00', type: 3, amount: '100', 'currency.name': 'USD', 'user.first_name': 'A', 'user.second_name': 'B' }],
+    returns: [{ created_date: '2026-12-02T09:45:12', status: '2', total_price: '675.12', 'currency.name': 'USD', 'responsible_agent.first_name': 'A', 'responsible_agent.second_name': 'B' },
+      { created_date: '2026-12-02T10:00:00', status: '4', total_price: '50', 'currency.name': 'USD', 'responsible_agent.first_name': 'A', 'responsible_agent.second_name': 'B' }] });
+  assert.equal(m.get(F.moneyKey('2026-12-02', 'A B')).returns, 675.12);
+});
