@@ -98,7 +98,8 @@ const RT = {
     const notIn = mine.filter(c => !inRoute.has(c.name)).sort((a, b) => b.debt - a.debt || a.name.localeCompare(b.name));
     const dup = new Set([...idx.entries()].filter(([, l]) => l.filter(x => x.agent === agent).length > 1).map(([n]) => n));
     const opts = `<datalist id="rtAll">${[...mine, ...d.clients.filter(c => c.agent !== agent)].map(c => `<option value="${esc(c.name)}">${c.agent !== agent ? esc(c.agent) : ''}</option>`).join('')}</datalist>`;
-    box.innerHTML = `${opts}<div class="bar"><button class="btn gray" id="rtImp">⬆ Загрузить маршрут из Excel</button><input type="file" id="rtFile" accept=".xlsx,.csv" hidden><button class="btn gray" id="rtExp">⬇ Выгрузить в Excel</button><button class="btn gray" id="rtTg">✈ Отправить маршрут недели агенту</button>
+    const lkAt = CRMLocal.ext().routesLinkoAt;
+    box.innerHTML = `${opts}<div class="bar"><button class="btn" id="rtLk" title="Взять дни визитов всех агентов из LINKO (Клиенты → маршрут агента)">⟳ Взять маршрут из LINKO</button>${lkAt ? `<span class="mut">сверено с LINKO ${UI.dateRu(lkAt.slice(0, 10))} ${lkAt.slice(11, 16)}</span>` : ''}<button class="btn gray" id="rtImp">⬆ Загрузить маршрут из Excel</button><input type="file" id="rtFile" accept=".xlsx,.csv" hidden><button class="btn gray" id="rtExp">⬇ Выгрузить в Excel</button><button class="btn gray" id="rtTg">✈ Отправить маршрут недели агенту</button>
         <span class="mut">${inRoute.size} точек в маршруте · ${mine.length} клиентов у агента · не в маршруте: <b>${notIn.length}</b>${dup.size ? ` · <span class="neg">дважды в маршруте: ${dup.size}</span>` : ''}</span></div>
       <div class="rtgrid">${[1, 2, 3, 4, 5, 6].map(w => {
         const day = R.days[w], col = day.clients.reduce((a, n) => a + Math.max(0, (by.get(n)?.pool || 0) - (by.get(n)?.paid || 0)), 0), sell = day.clients.reduce((a, n) => a + Math.max(0, (by.get(n)?.plan || 0) - (by.get(n)?.sold || 0)), 0);
@@ -136,6 +137,7 @@ const RT = {
         list(to).splice(pos, 0, n); drag = null; done();
       };
     });
+    $('#rtLk', box).onclick = () => RT.fromLinko(d, agent, redraw);
     // Excel
     const file = $('#rtFile', box);
     $('#rtImp', box).onclick = () => file.click();
@@ -196,6 +198,69 @@ const RT = {
         if (!R.days[it.w].clients.includes(v)) R.days[it.w].clients.push(v);
       });
       ROUTE.save(); m.close(); toast(`Маршрут сохранён${skipped ? ` · пропущено: ${skipped}` : ''}`); redraw();
+    };
+  },
+
+  // ---------- the routes of all agents straight from LINKO ----------
+  // LINKO keeps the visit days on the client («Клиенты» → filter «Показывать по маршруту (дни)» = plan_days=1…7).
+  // One request per weekday over all clients, grouped by the client's agent in the CRM (the same name as in the balance).
+  // A client already in the CRM route keeps its place in the day; new ones are added at the end, gone ones are removed.
+  async linkoRoutes() {
+    const found = {}; // agent -> {w: [names]}
+    let sunday = 0;
+    for (let w = 1; w <= 7; w++) {
+      const list = await LIVE.rows(`market/market/?show_balance=false&plan_days=${w}&page=1&page_size=100&from_desktop=true`);
+      for (const r of list) {
+        const name = String(r?.name || '').trim(); if (!name) continue;
+        if (w === 7) { sunday++; continue; }
+        const raw = LX.person(r, 'responsible_agent') || (typeof r.responsible_agent === 'string' ? r.responsible_agent : '');
+        const agent = LX.clientAgent(name, raw);
+        const days = (found[agent] ||= {}); (days[w] ||= []).includes(name) || days[w].push(name);
+      }
+    }
+    return { found, sunday };
+  },
+  // the zone of a day from the clients' names «Район Имя Ориентир»: the districts that make up at least a quarter of the day
+  zoneOf(names) {
+    const c = {}; for (const n of names) { const z = n.split(/\s+/)[0]; c[z] = (c[z] || 0) + 1; }
+    return Object.entries(c).filter(([, k]) => k >= Math.max(2, names.length / 4)).sort((a, b) => b[1] - a[1]).map(([z]) => z).join(' + ');
+  },
+  async fromLinko(d, agentNow, redraw) {
+    if (!LIVE.key()) return toast('На этом устройстве нет ключа LINKO — откройте LINKO и нажмите закладку «⚡ В MITAL CRM»');
+    toast('Беру маршруты из LINKO…');
+    let got; try { got = await RT.linkoRoutes(); } catch (e) { return toast('LINKO: ' + e.message); }
+    const agents = Object.keys(got.found).filter(a => a !== 'Без агента').sort((a, b) => (b === agentNow) - (a === agentNow) || a.localeCompare(b));
+    if (!agents.length) return toast('LINKO не вернул ни одного клиента с днями маршрута');
+    const known = new Set(d.clients.map(c => c.name));
+    // what changes per agent
+    const plan = agents.map(agent => {
+      const R = ROUTE.of(agent), F = got.found[agent], days = {};
+      let add = 0, rm = 0, total = 0;
+      for (let w = 1; w <= 6; w++) {
+        const now = R.days[w].clients, want = F[w] || [], ws = new Set(want);
+        const next = [...now.filter(n => ws.has(n)), ...want.filter(n => !now.includes(n))];
+        add += want.filter(n => !now.includes(n)).length; rm += now.filter(n => !ws.has(n)).length; total += next.length;
+        days[w] = next;
+      }
+      const multi = Object.entries([1, 2, 3, 4, 5, 6].flatMap(w => days[w]).reduce((m, n) => (m[n] = (m[n] || 0) + 1, m), {})).filter(([, k]) => k > 1);
+      const missing = [...new Set(Object.values(days).flat())].filter(n => !known.has(n));
+      return { agent, days, add, rm, total, multi, missing };
+    });
+    const noAg = got.found['Без агента'] ? Object.values(got.found['Без агента']).flat().length : 0;
+    const m = modal(`<h3>Маршруты из LINKO</h3><p class="mut" style="margin-top:0">Дни визитов взяты из LINKO (Клиенты → маршрут). Порядок клиентов внутри дня, который вы уже настроили, сохранится; новые встанут в конец дня.</p>
+      <div class="tscroll" style="max-height:55vh"><table><thead><tr><th></th><th>Агент</th>${[1, 2, 3, 4, 5, 6].map(w => `<th class="n">${ROUTE.SHORT[w]}</th>`).join('')}<th class="n">Визитов</th><th>Изменения</th></tr></thead><tbody>${plan.map((p, k) => `<tr><td><input type="checkbox" data-k="${k}" checked aria-label="Обновить ${esc(p.agent)}"></td><td><b>${esc(p.agent)}</b>${p.multi.length ? `<br><small class="neg">несколько дней: ${p.multi.map(([n, c]) => `${esc(n)} ×${c}`).join(', ')}</small>` : ''}${p.missing.length ? `<br><small class="mut">нет в CRM: ${p.missing.map(esc).join(', ')}</small>` : ''}</td>${[1, 2, 3, 4, 5, 6].map(w => `<td class="n">${p.days[w].length || '—'}</td>`).join('')}<td class="n">${p.total}</td><td>${p.add || p.rm ? `<span class="pos">+${p.add}</span> / <span class="neg">−${p.rm}</span>` : '<span class="mut">совпадает</span>'}</td></tr>`).join('')}</tbody></table></div>
+      ${got.sunday || noAg ? `<p class="mut">${got.sunday ? `В воскресенье в LINKO: ${got.sunday} клиентов — в CRM маршрут Пн–Сб, они не переносятся. ` : ''}${noAg ? `Клиентов без агента с днями маршрута: ${noAg}.` : ''}</p>` : ''}
+      <div class="bar" style="margin-top:12px"><label class="mut"><input type="checkbox" id="rtZone" checked> зона дня по названиям клиентов, если не задана</label><span class="spacer"></span><button class="btn gray" id="rX">Отмена</button><button class="btn" id="rOk">Сохранить маршруты</button></div>`);
+    m.el.classList.add('wide');
+    $('#rX', m.el).onclick = m.close;
+    $('#rOk', m.el).onclick = () => {
+      const zone = $('#rtZone', m.el).checked; let n = 0;
+      m.el.querySelectorAll('input[data-k]').forEach(inp => {
+        if (!inp.checked) return; const p = plan[+inp.dataset.k], R = ROUTE.of(p.agent); n++;
+        for (let w = 1; w <= 6; w++) { R.days[w].clients = p.days[w]; if (zone && !R.days[w].zone && p.days[w].length) R.days[w].zone = RT.zoneOf(p.days[w]); }
+      });
+      CRMLocal.ext().routesLinkoAt = new Date(Date.now() + 5 * 3600e3).toISOString().replace('Z', '');
+      ROUTE.save(); m.close(); toast(`Маршруты из LINKO сохранены: ${n} агент(ов)`); redraw();
     };
   },
 
