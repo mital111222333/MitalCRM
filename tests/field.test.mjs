@@ -83,6 +83,17 @@ test('leaving one client and standing at another closes the first and opens the 
   assert.equal(s.then.visit.place_key, 'pB');
 });
 
+test('tracker slept at the client: the visit ends when the car moves, not at the last point (02.12 bug)', () => {
+  // last point 3 min after arrival, then nothing for an hour, then the car is 500 m away and driving
+  const last = T0 + 3 * 60000, away = T0 + 63 * 60000;
+  const s = F.step(dev({ ts: away, speed: 35, lat: 40.3830, lon: 71.7800, stopS: 0 }), openV({ last_seen_at: new Date(last).toISOString() }), null, places, cfg, away + 20000);
+  assert.equal(s.kind, 'close'); assert.equal(s.lost, false);
+  assert.equal(s.ended_at, new Date(away - 60000).toISOString());
+  // already standing at the next place for 4 min: he left the first one before he stopped there
+  const n = F.step(dev({ ts: away, lat: poi.lat, lon: poi.lon, stopS: 240 }), openV({ last_seen_at: new Date(last).toISOString() }), null, places, cfg, away);
+  assert.equal(n.ended_at, new Date(away - 240000).toISOString());
+});
+
 test('coming back to the same client within 10 min continues the visit', () => {
   const ended = T0 + 20 * 60000;
   const recent = openV({ ended_at: new Date(ended).toISOString(), alerts: [15] });
@@ -91,10 +102,11 @@ test('coming back to the same client within 10 min continues the visit', () => {
   assert.equal(s.id, 5);
 });
 
-test('no GPS for 40 min: still at the client but stale; for 70 min: closed at the last point', () => {
+test('no GPS for 40 or 70 min (tracker asleep in a parked car): still at the client; for 3 h+: closed at the last point', () => {
   const s = F.step(dev({ ts: T0 }), openV(), null, places, cfg, T0 + 40 * 60000);
   assert.equal(s.kind, 'stay'); assert.equal(s.stale, true); assert.deepEqual(s.due, [15, 30]);
-  const c = F.step(dev({ ts: T0 + 5 * 60000 }), openV(), null, places, cfg, T0 + 70 * 60000);
+  assert.equal(F.step(dev({ ts: T0 }), openV(), null, places, cfg, T0 + 70 * 60000).kind, 'stay');
+  const c = F.step(dev({ ts: T0 + 5 * 60000 }), openV(), null, places, cfg, T0 + 190 * 60000);
   assert.equal(c.kind, 'close'); assert.equal(c.lost, true); assert.equal(c.ended_at, new Date(T0 + 5 * 60000).toISOString());
 });
 

@@ -17,7 +17,8 @@ export type Step =
 
 export const MIN = 60000;
 export const STALE_MS = 30 * MIN;   // no GPS point for 30 min: the agent is still counted at the client, but «нет связи» is shown
-export const LOST_MS = 60 * MIN;    // no GPS point for an hour: the visit is closed at the last point
+export const LOST_MS = 180 * MIN;   // no GPS point for 3 h: the visit is closed at the last point. A parked car's tracker sleeps
+                                    // (no points for 30–90 min while the agent is inside), so an hour closed real visits as 2–3 min ones
 export const REOPEN_MS = 10 * MIN;  // came back to the same client within 10 min = the same visit
 export const OLD_STOP_MS = 4 * 60 * MIN; // standing still longer than 4 h (parked overnight near a client) is not a visit
 export const STILL_KMH = 3;
@@ -87,6 +88,14 @@ export function dueAlerts(startedMs: number, nowMs: number, cfg: Cfg, sent: numb
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
+// when the agent left: the tracker sleeps while the car stands at the client (02.12: «last point» 10:31, first point away 11:32 —
+// the visit was saved as 3 min, the agent's report was never asked). The first point away comes right after the car moves, so he
+// left about a minute before it (or when he stopped at the new place, if he is already standing there) — never before the last point.
+export function leftAt(dev: Dev, lastSeenMs: number): string {
+  let t = dev.ts - MIN;
+  if (dev.speed < STILL_KMH && dev.stopS > 0) t = Math.min(t, dev.ts - dev.stopS * 1000);
+  return iso(Math.max(lastSeenMs, t));
+}
 
 // one GPS reading of one device against its open visit (if any) and the visit to the same device that just ended
 export function step(dev: Dev, open: Visit | null, recent: (Visit & { id: number }) | null, places: Place[], cfg: Cfg, now: number): Step {
@@ -100,8 +109,9 @@ export function step(dev: Dev, open: Visit | null, recent: (Visit & { id: number
       return { kind: 'stay', last_seen_at: last, due: dueAlerts(Date.parse(open.started_at), now, cfg, open.alerts || []), stale: age > STALE_MS };
     }
     if (dev.ts <= Date.parse(open.last_seen_at)) return { kind: 'stay', last_seen_at: open.last_seen_at, due: [], stale: age > STALE_MS }; // no new point
-    const closed: Visit & { id: number } = { ...(open as Visit & { id: number }), ended_at: open.last_seen_at };
-    return { kind: 'close', ended_at: open.last_seen_at, lost: false, then: step(dev, null, closed, places, cfg, now) };
+    const end = leftAt(dev, Date.parse(open.last_seen_at));
+    const closed: Visit & { id: number } = { ...(open as Visit & { id: number }), ended_at: end };
+    return { kind: 'close', ended_at: end, lost: false, then: step(dev, null, closed, places, cfg, now) };
   }
   if (!still || age > STALE_MS) return { kind: 'none' };
   const n = nearest(places, dev.lat, dev.lon, cfg.radius_m);
