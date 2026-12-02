@@ -103,7 +103,11 @@ window.LIVE = (() => {
 
   // ---------- redraw: the page is drawn into a hidden copy next to the old one and swapped in when it has settled ----------
   const scrolls = root => [...root.querySelectorAll('*')].map((e, i) => [i, e.scrollTop, e.scrollLeft]).filter(x => x[1] || x[2]);
+  // «Пульс» (field.js) shows no LINKO live data and refreshes itself; rebuilding it reloads it from scratch,
+  // the page is short while loading, so the person reading an agent's day was thrown to the top
+  const SELF = /^#\/(field|reports)(\?|$)/;
   async function redraw() {
+    if (SELF.test(location.hash)) { owed = false; return; }
     if (busyUser() || drawing) { owed = true; return; }
     const old = document.getElementById('page');
     if (!old || typeof route !== 'function') return;
