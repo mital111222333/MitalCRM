@@ -182,12 +182,18 @@ const AC = {
     return out;
   },
 
-  async gh(c, method, path, body) {
+  // writes go one after another: two commits to the same branch at once (e.g. the store keepers' Telegram and login cabinets)
+  // made GitHub answer 409 to the second one. A 409 left anyway (another device wrote the file) is retried once with a fresh sha.
+  gh(c, method, path, body) {
+    return (AC._ghQ = (AC._ghQ || Promise.resolve()).catch(() => {}).then(() => AC.ghOnce(c, method, path, body, 0)));
+  },
+  async ghOnce(c, method, path, body, n) {
     const url = `https://api.github.com/repos/${encodeURIComponent(c.owner)}/${encodeURIComponent(c.repo)}/contents/${path}`;
     const h = { Authorization: 'Bearer ' + c.token, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
     const cur = await fetch(url + '?t=' + Date.now(), { headers: h, cache: 'no-store' }), sha = cur.ok ? (await cur.json()).sha : undefined;
     if (method === 'DELETE' && !sha) return;
     const r = await fetch(url, { method: method === 'DELETE' ? 'DELETE' : 'PUT', headers: { ...h, 'Content-Type': 'application/json' }, body: JSON.stringify({ message: body.message, ...(body.content ? { content: body.content } : {}), ...(sha ? { sha } : {}) }) });
+    if (r.status === 409 && n < 1) { await new Promise(res => setTimeout(res, 1500)); return AC.ghOnce(c, method, path, body, n + 1); }
     if (!r.ok) throw new Error('GitHub: ' + r.status);
   },
   b64: text => { const bytes = new TextEncoder().encode(text); let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(s); },

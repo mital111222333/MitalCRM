@@ -664,7 +664,14 @@ EXT_PAGES.field = async el => {
   };
   showDay();
   // a click on the label opens the native date picker where the browser lets us
-  $('#fdCal', el).addEventListener('click', e => { if (e.target !== pick) { e.preventDefault(); try { pick.showPicker(); } catch { pick.focus(); pick.click(); } } });
+  // 03.12 fix: the invisible date input lies over the button and takes the click itself, and a click on a date field does not
+  // open its calendar in Chrome — so every click asks for the picker; where there is no showPicker (old iPhone / Telegram),
+  // the tap on the field opens the system calendar as is
+  $('#fdCal', el).addEventListener('click', e => {
+    if (typeof pick.showPicker !== 'function') { if (e.target !== pick) pick.focus(); return; }
+    e.preventDefault();
+    try { pick.showPicker(); } catch { pick.focus(); }
+  });
   const bell = $('#fdBell', el);
   if ('Notification' in window && Notification.permission === 'default') {
     bell.hidden = false;
