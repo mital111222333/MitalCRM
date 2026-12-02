@@ -22,7 +22,7 @@ const FIELD = {
   wd: d => new Date(d + 'T12:00:00+05:00').toLocaleDateString('ru-RU', { weekday: 'short' }),
   dur(ms) { const s = Math.max(0, Math.floor(ms / 1000)), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return h ? `${h}:${String(m).padStart(2, '0')}:${String(x).padStart(2, '0')}` : `${m}:${String(x).padStart(2, '0')}`; },
   mins: ms => { const m = Math.max(0, Math.round(ms / 60000)); return m < 60 ? `${m} мин` : `${Math.floor(m / 60)} ч${m % 60 ? ' ' + (m % 60) + ' мин' : ''}`; },
-  money: v => '$' + UI.fmt0(Math.round(v || 0)),
+  money: v => '$' + UI.fmt0(+v || 0), // to the cent, as LINKO (02.12: whole dollars hid the cents)
   ls(k, v) { try { if (v === undefined) return localStorage.getItem('fd_' + k); localStorage.setItem('fd_' + k, v); } catch { return null; } return null; },
   // small line icons (decorative: aria-hidden; every button also has a text label)
   I: {

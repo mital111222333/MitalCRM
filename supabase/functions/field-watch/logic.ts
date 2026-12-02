@@ -259,7 +259,8 @@ export function msgExit(who: string, v: Visit, outcome: Task[] | null, final: bo
 // Payment: client_transaction type 1 (money taken from the client) by its user; type 3 = return credit; type 4 = the
 // order's own debit (not money). Only USD rows (the CRM works in dollars; another currency would be a different number).
 export type DayMoney = { orders: number; orders_n: number; paid: number; paid_n: number; returns: number };
-const r2 = (v: number) => Math.round(v * 100) / 100;
+// kept to 1e-6, not to cents: a period total is the sum of its days, and days rounded to cents drift by a cent (2 420,22 vs LINKO 2 420,21)
+const r2 = (v: number) => Math.round(v * 1e6) / 1e6;
 const usd = (c: unknown) => !c || /usd|\$|долл/i.test(String(c));
 const dead = (s: unknown) => { const t = String(s ?? '').trim().toLowerCase(); return t === '4' || /cancel|reject|отмен|отклон/.test(t); };
 const nn = (s: unknown) => norm(s).replace(/\s+/g, ' ');
