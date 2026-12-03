@@ -30,6 +30,20 @@ const RPT = {
   vname: v => v.crm_client || v.client || 'клиент',
   answered: v => v.status === 'done' || v.status === 'absent', // «клиента не было» is an answer too
   live: v => !v.ended_at,                                      // asked while the agent is still at the client
+  // 03.12: the seven points of a visit report (team-bot asks each silent one again; data.score 0–7, data.covered {1..7})
+  PTS: ['с кем и о чём', 'что предложил', 'ответ клиента', 'заказ', 'долг и оплата', 'конкурент', 'следующий шаг'],
+  score: v => (v && v.status === 'done' && v.data && Number.isFinite(+v.data.score) && v.data.score !== null ? +v.data.score : null),
+  silent: v => (v?.data?.covered ? RPT.PTS.filter((_, i) => !v.data.covered[i + 1]) : []),
+  // completeness of a set of visit reports, %: done ones by their score, an unanswered visit = 0/7; «клиента не было» / «не клиент»
+  // and reports from before 03.12 (no score) do not count. null — nothing to count
+  full(rows) {
+    let got = 0, of = 0;
+    for (const v of rows || []) { if (v.status === 'missed') { if (v.day >= '2026-12-04') of += 7; continue; } const s = RPT.score(v); if (s != null) { got += s; of += 7; } }
+    return of ? Math.round(got / of * 100) : null;
+  },
+  fullTone: p => (p == null ? 'mut' : p >= 90 ? 'good' : p >= 80 ? 'warn' : 'crit'),
+  scoreBadge(v) { const s = RPT.score(v); return s == null ? '' : RPT.badge(s === 7 ? 'good' : s >= 5 ? 'warn' : 'crit', `${s}/7`); },
+  scoreLine(v) { const s = RPT.score(v); if (s == null) return ''; const no = RPT.silent(v); return `${s}/7${no.length ? ' — нет: ' + no.join(', ') : ' — ответил на все вопросы'}`; },
 
   // one stroke icon set (24 grid) instead of emoji, so the page reads like the rest of the CRM
   ICO: {
@@ -176,6 +190,7 @@ const RPT = {
     const INT = { hot: 'готов покупать', warm: 'думает', cold: 'не интересно' };
     const wait = v.status === 'asked' || v.status === 'open' ? `<p class="rp-dim">${RPT.live(v) ? 'Агент ещё у клиента — вопросы уже у него в Telegram.' : `Вопросы отправлены в ${RPT.hm(v.asked_at)}, агент ещё не ответил.`}</p>` : v.status === 'missed' ? '<p class="rp-dim">Агент так и не ответил про этот визит.</p>' : '';
     return `${RPT.flagsBox(v.flags)}${d.summary ? `<p class="rp-sum">${esc(d.summary)}</p>` : ''}${wait}<dl class="rp-dl">
+        ${RPT.field('Полнота отчёта', RPT.scoreLine(v) ? `${RPT.scoreBadge(v)} ${esc(RPT.scoreLine(v).replace(/^\d\/7 — /, ''))}` : '')}
         ${RPT.field('Итог', esc([label, note].filter(Boolean).join(' — ')))}${RPT.field('Оплата', esc(pay))}${RPT.field('Интерес клиента', esc(INT[d.interest] || ''))}
         ${RPT.field('С кем говорил', esc(d.contact))}${RPT.field('О чём говорил', esc(d.talk))}${RPT.field('Что предложил', esc(d.offered))}${RPT.field('Что ответил клиент', esc(d.answer))}
         ${RPT.field('Конкуренты', (d.competitors || []).map(RPT.comp).join('; '))}
@@ -193,6 +208,7 @@ const RPT = {
     const tags = [!v.planned && 'вне маршрута', f.debt > 0.5 && `долг ${RPT.usd(f.debt)}`, f.due > 0.5 && `${f.late ? 'просрочено' : 'к оплате'} ${RPT.usd(f.due)}`, f.linko && 'LINKO: ' + f.linko].filter(Boolean);
     const INT = { hot: 'готов покупать', warm: 'думает', cold: 'не интересно' };
     const det = `<dl class="rp-dl">
+        ${RPT.field('Полнота отчёта', RPT.scoreLine(v) ? `${RPT.scoreBadge(v)} ${esc(RPT.scoreLine(v).replace(/^\d\/7 — /, ''))}` : '')}
         ${RPT.field('Итог', esc([label, note].filter(Boolean).join(' — ')))}${RPT.field('Оплата', esc(pay))}${RPT.field('Интерес клиента', esc(INT[d.interest] || ''))}
         ${RPT.field('С кем говорил', esc(d.contact))}${RPT.field('О чём говорил', esc(d.talk))}${RPT.field('Что предложил', esc(d.offered))}${RPT.field('Что ответил клиент', esc(d.answer))}
         ${RPT.field('Конкуренты', (d.competitors || []).map(RPT.comp).join('; '))}
@@ -202,7 +218,7 @@ const RPT = {
     const hasMore = v.transcript || d.talk || d.answer || d.offered || tags.length || (v.flags || []).length;
     const fl = (v.flags || []).length;
     const head = `<span class="rp-vt"><b>${when}</b><small>${v.minutes ? v.minutes + ' мин' : ''}</small></span>
-      <span class="rp-vm"><span class="rp-vn">${showAgent ? `<em>${esc(RPT.first(v.agent))}</em>` : ''}<b>${esc(RPT.vname(v))}</b>${RPT.badge(tone, label)}${fl ? RPT.badge('crit', fl === 1 ? 'замечание' : `замечаний: ${fl}`, 'alert') : ''}</span>
+      <span class="rp-vm"><span class="rp-vn">${showAgent ? `<em>${esc(RPT.first(v.agent))}</em>` : ''}<b>${esc(RPT.vname(v))}</b>${RPT.badge(tone, label)}${RPT.scoreBadge(v)}${fl ? RPT.badge('crit', fl === 1 ? 'замечание' : `замечаний: ${fl}`, 'alert') : ''}</span>
       ${line ? `<span class="rp-vs">${esc(line)}</span>` : ''}</span>${hasMore ? RPT.i('chev', 'rp-chev') : ''}`;
     if (!hasMore) return `<li class="rp-v ${tone}" id="rpv-${v.id}"><div class="rp-vh static">${head}</div></li>`;
     return `<li class="rp-v ${tone}" id="rpv-${v.id}"><details data-rpw="${key}"${RPT.st.open[key] ? ' open' : ''}><summary class="rp-vh">${head}</summary>
