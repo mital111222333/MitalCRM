@@ -191,10 +191,16 @@ EXT_PAGES.wcount = async el => {
   const stores = Object.entries(c.stores);
   if (!WC._pub && stores.length) { WC._pub = true; WC.publish().catch(() => { WC._pub = false; }); }
   // every store keeper: the Telegram ones from the settings + those with a CRM login who sent counts in the last 2 weeks
-  const keepers = stores.map(([who, s]) => ({ who, name: s.name, wh: s.wh }));
+  // one person can send from Telegram and from a CRM login (two different ids): same warehouse + same name = one keeper
+  const keepers = stores.map(([who, s]) => ({ who, whos: [who], name: s.name, wh: s.wh }));
   const since = UI.localDate(Date.now() - 14 * 864e5);
-  for (const s of c.subs) if (s.day >= since && !keepers.some(k => k.who === s.who)) keepers.push({ who: s.who, name: s.name, wh: s.warehouse });
-  const todayOf = who => c.subs.filter(s => s.who === who && s.day === t0 && !s.partial).at(-1);
+  const norm = x => String(x || '').trim().toLowerCase();
+  for (const s of c.subs) {
+    if (s.day < since) continue;
+    const k = keepers.find(k => k.whos.includes(s.who)) || keepers.find(k => norm(k.wh) === norm(s.warehouse) && norm(k.name) === norm(s.name));
+    if (k) { if (!k.whos.includes(s.who)) k.whos.push(s.who); } else keepers.push({ who: s.who, whos: [s.who], name: s.name, wh: s.warehouse });
+  }
+  const todayOf = k => c.subs.filter(s => k.whos.includes(s.who) && s.day === t0 && !s.partial).at(-1);
   const waiting = c.subs.filter(s => s.day >= since && !s.partial && s.status !== 'ok' && s.status !== 'recount' && WC.view(s).diff.length);
   // which count is open: the chosen one, else the first of today that needs a decision, else the newest
   if (!WC.sel || !c.subs.some(s => s.id === WC.sel)) WC.sel = (waiting.filter(s => s.day === t0)[0] || c.subs.filter(s => s.day === t0).at(-1) || c.subs.at(-1))?.id || null;
@@ -206,12 +212,12 @@ EXT_PAGES.wcount = async el => {
 
   // ---------- tab «Сверка» ----------
   const cards = () => keepers.length ? `<div class="wk-cards">${keepers.map(k => {
-    const t = todayOf(k.who), v = t ? WC.view(t) : null, st = t ? WC.state(t, v) : null, tone = !t ? (late ? 'bad' : 'warn') : st[0];
+    const t = todayOf(k), v = t ? WC.view(t) : null, st = t ? WC.state(t, v) : null, tone = !t ? (late ? 'bad' : 'warn') : st[0];
     const val = !t ? (late ? '✕ не прислана' : 'ждём до ' + esc(dl)) : v.diff.length ? `${v.diff.length} расх.` : '✓ сходится';
     return `<button type="button" class="wk-card ${tone}${t && t.id === WC.sel ? ' on' : ''}" ${t ? `data-open="${esc(t.id)}"` : 'disabled'}>
       <span class="t">${esc(k.wh)}</span><span class="v">${val}</span>
       <span class="s">${esc(k.name)}${t ? ` · в ${WC.hm(t.at)}${WC.hm(t.at) > dl ? ' <span class="wk-neg">поздно</span>' : ''}` : ''}</span>
-      ${t ? `<span class="s">${v.shortSum ? `<span class="wk-neg">−${$$(v.shortSum)}</span> ` : ''}${v.plusSum ? `<span class="wk-pos">+${$$(v.plusSum)}</span> · ` : ''}${esc(st[1])}${c.again?.[k.who] && c.again[k.who] > t.at ? ' · 🔁 просим ещё раз' : ''}</span>` : ''}
+      ${t ? `<span class="s">${v.shortSum ? `<span class="wk-neg">−${$$(v.shortSum)}</span> ` : ''}${v.plusSum ? `<span class="wk-pos">+${$$(v.plusSum)}</span> · ` : ''}${esc(st[1])}${k.whos.some(w => c.again?.[w] > t.at) ? ' · 🔁 просим ещё раз' : ''}</span>` : ''}
     </button>`; }).join('')}</div>` : UI.empty('Завскладов нет', 'Добавьте завсклада во вкладке «Настройки» и подключите ему кабинет склада в Telegram.', '<button class="btn" data-tab="set">Открыть настройки</button>');
 
   const decidable = () => sub && sub.status !== 'recount' && V.diff.length;
