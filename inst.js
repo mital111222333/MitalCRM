@@ -7,7 +7,7 @@
 // the page and the reminders show how much was bought each month against that.
 // The CRM sends the rules to the auto-loader as inst-rules.json and shows its result inst-state.json.
 // Stored in the synced state: ext.inst = { on, days, parts, hour, agents, sunday, clients: { [name]: { days?, parts?, ex? } },
-//   contracts: [{ id, title, accounts: [names], monthly (usual sum), months, plan: [$ of each month], start, agent, days?, parts? }], publishedAt }.
+//   contracts: [{ id, title, accounts: [names], ids: [LINKO client id of each account], monthly (usual sum), months, plan: [$ of each month], start, agent, days?, parts? }], publishedAt }.
 window.EXT_PAGES = window.EXT_PAGES || {};
 
 const INST = {
@@ -52,6 +52,47 @@ const INST = {
 
   // ---------- a client's contracts in the client card (card.js «📄 Договор») ----------
   // the client is one of the contract's LINKO cards, or the other card of the same shop (contract ↔ spets)
+  // ---------- a contract follows its client by the LINKO id, not by the name (03.12) ----------
+  // 02.12 every client was renamed in LINKO («Район Имя Ориентир»), and a contract that kept the old name counted nothing.
+  // Each account of a contract now keeps the LINKO client id beside its name (k.ids[i] for k.accounts[i]); when LINKO shows
+  // another name for that id, the account (and the title) take the new name. Two contracts never swap clients: the id is unique.
+  // RENAMED_1202 — the 02.12 renames of the clients that had contracts then, found by id in the LINKO archive of 01.12.
+  RENAMED_1202: { 'pop sarvarbek': 1056, 'abdusamad johon bozori': 638, 'nurmuhammad chimyon': 621, 'muxammad koroskon': 555, 'uychi xizravod sardor': 585,
+    'baxromjon chodek': 764, 'muhiddin qogay': 578, 'alisher qogay': 663, 'srojidin koson': 568, 'xabibulloh matorist shartnoma': 577, 'pop hamidullo': 662,
+    'chortoq umidjon': 1062, 'axmadjon motorist': 437 },
+  nkey: n => String(n || '').toLowerCase().replace(/[’ʻʼ`']/g, '').replace(/\s+/g, ' ').trim(),
+  // LINKO client id → its name now, from everything the CRM has from LINKO (live balance, debts, orders, payments)
+  linkoIds() {
+    const m = new Map(), put = (id, n) => { id = Number(id); n = String(n || '').trim(); if (id > 0 && n && !m.has(id)) m.set(id, n); };
+    try { for (const r of (typeof LIVE !== 'undefined' && LIVE.bal?.()?.rows) || []) put(r.no, r.name); } catch { /* no live balance */ }
+    for (const k of ['debtors', 'orders', 'pays', 'returns']) for (const r of LX.d(k)) put(r['client.id'], r['client.name']);
+    return m;
+  },
+  follow() {
+    const c = INST.cfg(), ids = INST.linkoIds(), byName = new Map([...ids].map(([id, n]) => [INST.nkey(n), id])), log = [];
+    if (!ids.size) return log;
+    for (const k of c.contracts) {
+      const acc = k.accounts || [], kid = Array.isArray(k.ids) ? k.ids.slice(0, acc.length) : [];
+      let changed = false;
+      acc.forEach((a, i) => {
+        let id = Number(kid[i]) || INST.RENAMED_1202[INST.nkey(a)] || byName.get(INST.nkey(a)) || 0; // the known rename first: an old name may belong to another client now
+        if (id && kid[i] !== id) { kid[i] = id; changed = true; }
+        const now = id ? ids.get(id) : '';
+        if (now && now !== a) {
+          // the title keeps its words around the client's name («… — договор»)
+          const t = String(k.title || ''), at = t.toLowerCase().indexOf(a.toLowerCase());
+          if (at >= 0) k.title = t.slice(0, at) + now + t.slice(at + a.length);
+          // a one-client contract named by hand («Baxrom Chodak» for «Baxromjon chodek») takes the LINKO name, its « — договор» stays
+          else if (acc.length === 1) { const tail = (t.match(/\s+[—-]\s+договор.*$/i) || [''])[0]; k.title = now + tail; }
+          log.push(`${a} → ${now}`); acc[i] = now; changed = true;
+        }
+      });
+      while (kid.length < acc.length) kid.push(0);
+      if (changed) { k.accounts = acc; k.ids = kid; }
+    }
+    if (log.length) { console.log('Договоры: имена клиентов как в LINKO —', log.join('; ')); INST.changed('Договоры: имена клиентов обновлены как в LINKO (' + log.length + ')'); }
+    return log;
+  },
   contractsOf(name) { const b = INST.base(name); return INST.cfg().contracts.filter(k => (k.accounts || []).some(a => a === name || INST.base(a) === b)); },
   // scans of the signed contract (photo / PDF) live in the private data repository: contracts/<id>/<file>;
   // the contract keeps files: [{ path, name, type, size, at }]
@@ -493,9 +534,13 @@ addEventListener('load', () => setTimeout(async () => {
 }, 15000));
 
 // quick access from the menu (Деньги → Договоры): only the contracts, with search, «＋ Договор» and the paper contract
+// on start too, not only on «Договоры»: the auto-loader counts by the names it gets from the CRM
+Promise.resolve(window.CRMLocal?.ready).then(() => LX.load()).then(() => setTimeout(() => { try { if (INST.cfg().contracts.length) INST.follow(); } catch (e) { console.log('Договоры: имена', e); } }, 4000)).catch(() => {});
+
 EXT_PAGES.contracts = async el => {
   await CRMLocal.ready; await LX.load();
   el.innerHTML = `<div class="page-head"><div><h2>📄 Договоры</h2><div class="sub">План закупок по месяцам, что взял и оплатил клиент; бумажный договор (шартнома) — на печать или картинкой</div></div></div><div id="ctBody"><p class="mut">Загружаю…</p></div>`;
+  try { INST.follow(); } catch (e) { console.log('Договоры: имена', e); }
   const body = $('#ctBody', el), c = INST.cfg(), st = c.on && INST.cloud() ? await INST.state() : null;
   if (!el.isConnected) return;
   body.innerHTML = (!st && c.contracts.length ? '<p class="mut" style="margin:0 0 8px">«Взял» и «Оплатил» считает автозагрузка — включите её в <a href="#/inst">Рассрочка → ⚙ Настройки</a>.</p>' : '') + INST.ctView(st, INST.q);

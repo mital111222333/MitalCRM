@@ -1072,24 +1072,28 @@ function instDue_(c, i) {
 function instMonths_(L, R, today) {
   const cs = (R.contracts || []).filter(c => c.start && c.months > 0); if (!cs.length) return {};
   const f = ghRaw_('inst-bal.json'); let B = {}; if (f.code === 200) try { B = JSON.parse(f.text) || {}; } catch (e) { B = {}; }
+  // v2 (03.12): «взял» was counted with the wrong sign (LINKO gives sales as a minus) and the months kept the client names
+  // from before the 02.12 rename — an older file is thrown away and every month is asked again (8 months per run)
+  if (B.v !== 2) B = { v: 2 };
   const at = B.at || {}, need = {};
   cs.forEach(c => { for (let i = 0; i < Number(c.months); i++) { const p = instPeriod_(c.start, i); if (p.from > today) break; need[p.from + '|' + p.to] = p; } });
   const age = k => Date.now() - (at[k] || 0);
   const stale = k => { const p = need[k]; if (!B[k]) return true; if (p.to >= today) return age(k) > 3600000; return p.to >= instDay_(today, -5) && age(k) > 6 * 3600000; };
-  const keys = Object.keys(need).filter(stale).sort((a, b) => (need[b].to >= today) - (need[a].to >= today) || (a < b ? 1 : -1)).slice(0, 4); // running ones first, then the newest
+  const keys = Object.keys(need).filter(stale).sort((a, b) => (need[b].to >= today) - (need[a].to >= today) || (a < b ? 1 : -1)).slice(0, 8); // running ones first, then the newest
   if (!keys.length) return B;
   keys.forEach(k => {
     const p = need[k], to = p.to < today ? p.to : today, out = {};
     const q = 'only_out_stock=False&is_only_delivered=False&last_status=False&exclude_closed_clients=false&only_payment_with_invoice=false&begin_date=' + p.from + '&end_date=' + to;
     all_('stats/client_balances_expanded/?' + q + '&page=1&page_size=500').forEach(c => {
       const u = (c.currencies || []).filter(x => instUsd_(x.name))[0]; if (!u) return;
-      const s = instR2_(n_(u.order) - Math.abs(n_(u.order_return))), pd = instR2_(Math.abs(n_(u.payment)));
+      // LINKO «Продажи» comes as a minus (Namangan Axmadjon Motorist: order −603.23), returns as a plus: bought = |sales| − |returns|
+      const s = instR2_(Math.abs(n_(u.order)) - Math.abs(n_(u.order_return))), pd = instR2_(Math.abs(n_(u.payment)));
       if (s || pd) out[c.name] = { s: s, p: pd };
     });
     B[k] = out; at[k] = Date.now();
   });
   // periods no contract needs any more are dropped, so the file stays small
-  Object.keys(B).forEach(k => { if (k !== 'at' && !need[k]) { delete B[k]; delete at[k]; } });
+  Object.keys(B).forEach(k => { if (k !== 'at' && k !== 'v' && !need[k]) { delete B[k]; delete at[k]; } });
   B.at = at;
   saveToGithub_('inst-bal.json', JSON.stringify(B));
   return B;
