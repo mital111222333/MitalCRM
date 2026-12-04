@@ -5,6 +5,10 @@
 // или по-русски). Новая цена / новый договор того же товара и той же фирмы не стирает старый: старый уходит в «Историю», в досье
 // видно «было → стало». Без интернета страница открывается из сохранённой копии, а записанное уходит в базу, когда связь вернётся.
 // SQL: supabase/migrations/20261123000001_client_base_crm.sql (до него раздел показывает, что нужно сделать).
+// 04.12.2026: в досье — «🧠 Коротко о клиенте» (ИИ team-bot сводит отчёты агентов в одно досье без повторов, team_client_notes),
+// фото (агент шлёт фото своему ассистенту → kb_photos + приватное хранилище kb-photos; можно добавить и здесь, фото сжимается
+// до 1280 px) и последние визиты агентов (team_visit_reports). SQL: 20261204000001_rivals_photos.sql. Общие функции фото (KB.gallery,
+// KB.fill, KB.upload, KB.view) использует и раздел «Конкуренты» (rivals.js).
 window.EXT_PAGES = window.EXT_PAGES || {};
 
 const KB = {
@@ -26,6 +30,7 @@ const KB = {
   SIDE: { buy: 'закупает', sell: 'продаёт' },
   rows: [], at: null, loaded: false, err: '', noSql: false, busy: false, regs: null, regList: [],
   q: '', filter: 'all',
+  photos: [], notes: [], urls: new Map(), visCache: new Map(), photoNoSql: false,
 
   // ---------- names: the same rule as JUMAVOY (Cyrillic → Latin, h = x, no apostrophes), so keys match the bot's ----------
   TR: { а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'yo', ж: 'j', з: 'z', и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'x', ц: 's', ч: 'ch', ш: 'sh', щ: 'sh', ъ: '', ы: 'i', ь: '', э: 'e', ю: 'yu', я: 'ya', ў: 'o', қ: 'q', ғ: 'g', ҳ: 'h' },
@@ -61,6 +66,7 @@ const KB = {
     }
     const pend = KB.queue().filter(x => x.t === 'add').map(x => x.row); // written offline, not in the base yet
     KB.rows = [...all, ...pend]; KB.at = new Date().toISOString(); KB.loaded = true; KB.noSql = false; KB.err = ''; KB.cacheSave();
+    await KB.pullExtra();
   },
   // offline records go to the base when the connection is back: insert → mark what it replaces; delete → bring the older one back
   async flush() {
@@ -111,6 +117,96 @@ const KB = {
     KB.rows = KB.rows.filter(r => r.id !== id); for (const r of KB.rows) if (r.replaced_by === id) r.replaced_by = null; KB.cacheSave();
   },
 
+  // ---------- photos and the AI dossier (04.12) ----------
+  async pullExtra() {
+    const sb = window.AUTH?.sb, me = KB.owner(); if (!sb || !me || navigator.onLine === false) return;
+    const [ph, nt] = await Promise.all([
+      sb.from('kb_photos').select('*').eq('owner_id', me).order('created_at', { ascending: false }).limit(5000),
+      sb.from('team_client_notes').select('client,notes,visits,last_day,updated_at').limit(5000)]);
+    KB.photoNoSql = !!ph.error;
+    if (!ph.error) KB.photos = ph.data || [];
+    if (!nt.error) KB.notes = nt.data || [];
+  },
+  // an agent's phone photo is 3–5 MB: shrunk to 1280 px JPEG (~150 KB) before it is stored — the free 1 GB lasts for years
+  shrink(file) {
+    return new Promise((res, rej) => {
+      const img = new Image(), u = URL.createObjectURL(file);
+      img.onload = () => {
+        const k = Math.min(1, 1280 / Math.max(img.width, img.height)), c = document.createElement('canvas');
+        c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(u);
+        c.toBlob(b => (b ? res(b) : rej(new Error('Не удалось сжать фото'))), 'image/jpeg', 0.8);
+      };
+      img.onerror = () => { URL.revokeObjectURL(u); rej(new Error('Это не картинка')); };
+      img.src = u;
+    });
+  },
+  async upload(file, meta) {
+    const sb = window.AUTH?.sb, me = KB.owner(); if (!sb || !me) throw new Error('Войдите в CRM своим логином');
+    const blob = await KB.shrink(file), day = UI.localDate(Date.now());
+    const path = `${me}/${day.slice(0, 7)}/${day}-${Math.random().toString(36).slice(2, 10)}.jpg`;
+    const up = await sb.storage.from('kb-photos').upload(path, blob, { contentType: 'image/jpeg' }); if (up.error) throw up.error;
+    const { data, error } = await sb.from('kb_photos').insert({ owner_id: me, source: 'crm', path, day, agent: window.AUTH?.profile?.full_name || '', caption: '', ...meta }).select().single();
+    if (error) { await sb.storage.from('kb-photos').remove([path]).catch(() => {}); throw error; }
+    KB.photos.unshift(data); return data;
+  },
+  async delPhoto(p) {
+    const sb = window.AUTH.sb;
+    const { error } = await sb.from('kb_photos').delete().eq('id', p.id); if (error) throw error;
+    await sb.storage.from('kb-photos').remove([p.path]).catch(() => {});
+    KB.photos = KB.photos.filter(x => x.id !== p.id);
+  },
+  gallery(list) {
+    return `<div class="kb-ph">${list.map(p => `<button class="kb-pt" data-ph="${p.id}" type="button" title="${esc(p.caption || '')}"><img data-p="${esc(p.path)}" alt="${esc(p.caption || 'фото')}" loading="lazy"><span>${UI.dm(p.day)}${p.brand ? ' · ' + esc(p.brand) : p.agent ? ' · ' + esc(String(p.agent).split(' ')[0]) : ''}</span></button>`).join('')}</div>`;
+  },
+  // the bucket is private: links that live 6 hours, asked once per photo
+  async fill(root) {
+    const imgs = [...root.querySelectorAll('img[data-p]')]; if (!imgs.length || !window.AUTH?.sb) return;
+    const need = [...new Set(imgs.map(i => i.dataset.p))].filter(p => !KB.urls.has(p));
+    for (let i = 0; i < need.length; i += 100) {
+      const { data } = await window.AUTH.sb.storage.from('kb-photos').createSignedUrls(need.slice(i, i + 100), 6 * 3600);
+      for (const x of data || []) if (x.signedUrl) KB.urls.set(x.path, x.signedUrl);
+    }
+    for (const i of imgs) { const u = KB.urls.get(i.dataset.p); if (u && i.src !== u) i.src = u; }
+  },
+  view(p, after) {
+    if (!p) return;
+    const m = modal(`<div class="kb-big"><img data-p="${esc(p.path)}" alt=""></div>
+      <div class="kb-bigm"><b>${esc(p.caption || 'Фото')}</b><div class="mut">${[p.crm_client || p.client, p.brand, p.agent, UI.dateRu(p.day), p.source === 'crm' ? 'добавлено в CRM' : 'прислал агент'].filter(Boolean).map(esc).join(' · ')}</div></div>
+      <div class="bar" style="margin-top:10px">${p.owner_id === KB.owner() ? '<button class="btn gray" id="pD" type="button">🗑 Удалить</button>' : ''}<span class="spacer"></span><button class="btn gray" id="pX" type="button">Закрыть</button></div>`);
+    m.el.classList.add('kb-pm'); KB.fill(m.el);
+    $('#pX', m.el).onclick = m.close;
+    const del = $('#pD', m.el);
+    if (del) del.onclick = async () => { if (!confirm('Удалить фото навсегда?')) return; try { await KB.delPhoto(p); m.close(); toast('Удалено'); if (after) after(); } catch (err) { toast(err.message || String(err)); } };
+  },
+  // the agents' last visits to this client (their reports after a visit), newest first
+  async visitsInto(el, e) {
+    if (!el) return;
+    const c = KB.visCache.get(e.name);
+    let rows = c && Date.now() - c.at < 300e3 ? c.rows : null;
+    if (!rows) {
+      const sb = window.AUTH?.sb; if (!sb || navigator.onLine === false) return;
+      const sel = 'day,agent,minutes,status,data,crm_client,client,started_at', names = [...new Set([e.name, e.kbName].filter(Boolean))];
+      const [a, b] = await Promise.all([sb.from('team_visit_reports').select(sel).in('crm_client', names).order('day', { ascending: false }).limit(10),
+        sb.from('team_visit_reports').select(sel).in('client', names).order('day', { ascending: false }).limit(10)]);
+      if (a.error && b.error) return;
+      const m = new Map(); for (const r of [...(a.data || []), ...(b.data || [])]) m.set(r.started_at + '|' + r.agent, r);
+      rows = [...m.values()].sort((x, y) => String(y.started_at).localeCompare(String(x.started_at))).slice(0, 8);
+      KB.visCache.set(e.name, { at: Date.now(), rows });
+    }
+    if (!rows.length || !document.body.contains(el)) return;
+    const li = r => {
+      const d = r.data || {}, o = d.order || {}, p = d.payment || {};
+      const tags = [o.made === true ? '🛒 заказ' + (o.sum ? ' ' + KB.money(o.sum, o.currency) : '') : o.made === false ? 'без заказа' + (o.why_not ? ': ' + o.why_not : '') : '',
+        p.paid ? '💵 оплата ' + KB.money(p.paid, p.currency) : '',
+        p.promise_amount || p.promise_date ? '🤝 обещал' + (p.promise_amount ? ' ' + KB.money(p.promise_amount, p.currency) : '') + (p.promise_date ? ' к ' + UI.dm(p.promise_date) : '') : '',
+        (d.competitors || []).length ? '🥊 ' + d.competitors.map(x => x.competitor).filter(Boolean).join(', ') : ''].filter(Boolean);
+      return `<li class="kb-f"><div class="kb-fm"><div class="kb-fx kb-vh"><b>${UI.dateRu(r.day)}</b><span>${esc(r.agent || '')}</span>${r.minutes ? `<span>${r.minutes} мин</span>` : ''}${r.status !== 'done' ? '<span>без отчёта</span>' : ''}</div>
+        <div class="kb-fd">${esc(d.summary || d.talk || '—')}</div>${tags.length ? `<div class="kb-fx">${tags.map(x => `<span>${esc(x)}</span>`).join('')}</div>` : ''}</div></li>`;
+    };
+    el.innerHTML = UI.panel('🚶 Последние визиты агентов', `<ul class="kb-fl">${rows.map(li).join('')}</ul>`, { cls: 'w12' });
+  },
+
   // ---------- regions of agents: «Пользователи» (region of the account) and «Город по агентам» of the contract form ----------
   async loadRegions() {
     if (KB.regs) return;
@@ -137,10 +233,15 @@ const KB = {
       if (!e.kbName) e.kbName = r.client;
       e.all.push(r); if (!r.replaced_by) e.facts.push(r);
     }
+    // photos and the AI dossier go to the same client (by the CRM name, else by the normalized name)
+    const byName = new Map([...by.values()].map(e => [e.name, e]));
+    for (const e of by.values()) { e.photos = []; e.note = null; }
+    for (const p of KB.photos) { const e = (p.crm_client && byName.get(p.crm_client)) || (p.client && by.get(KB.norm(p.client))); if (e) e.photos.push(p); }
+    for (const nt of KB.notes) { const e = byName.get(nt.client) || by.get(KB.norm(nt.client)); if (e && nt.notes && (!e.note || String(nt.updated_at) > String(e.note.updated_at))) e.note = nt; }
     for (const e of by.values()) {
       e.updated = e.all.reduce((m, r) => (KB.day(r) > m ? KB.day(r) : m), '');
       e.fresh = e.facts.filter(KB.fresh).length;
-      e.hay = KB.norm([e.name, e.crm?.landmark, e.crm?.phone, e.crm?.type, e.agent, ...e.facts.map(KB.factText)].filter(Boolean).join(' '));
+      e.hay = KB.norm([e.name, e.crm?.landmark, e.crm?.phone, e.crm?.type, e.agent, ...e.facts.map(KB.factText), e.note?.notes, ...e.photos.map(p => p.caption)].filter(Boolean).join(' '));
       e.nameN = KB.norm(e.name);
     }
     return [...by.values()];
@@ -177,7 +278,7 @@ const KB = {
   row(e, q = '') {
     const sub = [e.inCrm ? e.agent : 'нет в CRM', e.region !== KB.NOREG && e.region !== KB.NEWREG ? e.region : '', e.crm?.landmark].filter(Boolean).map(esc).join(' · '), h = q && KB.hit(e, q);
     return `<a class="kb-row" href="${KB.href({ c: e.name })}"><div class="kb-av${e.facts.length ? ' on' : ''}">${esc((e.name.match(/\p{L}/u) || ['?'])[0].toUpperCase())}</div>
-      <div class="kb-rm"><div class="kb-rn">${KB.hl(e.name, q)}${e.fresh ? ' <span class="kb-new">новое</span>' : ''}</div><div class="kb-rs">${sub}</div>
+      <div class="kb-rm"><div class="kb-rn">${KB.hl(e.name, q)}${e.fresh ? ' <span class="kb-new">новое</span>' : ''}${e.photos?.length ? ` <span class="kb-pc">📷 ${e.photos.length}</span>` : ''}${e.note ? ' <span class="kb-pc">🧠</span>' : ''}</div><div class="kb-rs">${sub}</div>
       ${h ? `<div class="kb-rh">${KB.cat(h.category)[1]} ${KB.hl(KB.factText(h), q.split(' ').find(w => KB.norm(KB.factText(h)).includes(KB.norm(w))) || '')}</div>` : e.facts.length ? `<div class="kb-rc">${KB.chips(e)}</div>` : ''}</div>
       <div class="kb-rr">${e.facts.length ? `<b>${e.facts.length}</b><small>${UI.dm(e.updated)}</small>` : '<small class="mut">пусто</small>'}</div></a>`;
   },
@@ -272,6 +373,11 @@ window.EXT_PAGES.kb = async el => {
         <div class="mut">${[e.inCrm ? 'Агент: ' + e.agent : 'Нет в CRM — записан со слов', e.region !== KB.NEWREG && e.region !== KB.NOREG ? e.region : '', c?.landmark, c?.type].filter(Boolean).map(esc).join(' · ')}</div></div>
         ${c ? `<div class="kb-dk"><div><small>Долг</small><b class="${c.debt > 0.5 ? 'neg' : ''}">$${f(c.debt)}</b></div><div><small>Последняя покупка</small><b>${c.lastBuy ? UI.dateRu(c.lastBuy) : '—'}</b></div><div><small>Продано за период</small><b>$${f(c.sold || 0)}</b></div></div>` : ''}
         <div class="bar kb-da">${ph ? `<a class="btn gray" href="tel:${esc(ph)}">📞 ${esc(ph)}</a>` : ''}${c ? '<button class="btn gray" id="kbCard" type="button">📊 Карточка CRM</button>' : ''}<button class="btn" id="kbAdd" type="button">＋ Записать</button></div></div>
+      ${e.note?.notes ? UI.panel('🧠 Коротко о клиенте', `<div class="kb-note">${esc(e.note.notes)}</div><small class="mut">ИИ свёл в одно досье ${e.note.visits || ''} ${UI.plural(+e.note.visits || 0, 'отчёт', 'отчёта', 'отчётов')} агентов без повторов · обновлено ${UI.dateRu(String(e.note.updated_at || e.note.last_day || '').slice(0, 10))}</small>`, { cls: 'w12 kb-notep' }) : ''}
+      ${UI.panel(`📷 Фото${e.photos.length ? ` (${e.photos.length})` : ''}`, e.photos.length ? KB.gallery(e.photos)
+        : `<p class="mut" style="margin:0">${KB.photoNoSql ? 'Фото включатся после SQL 20261204000001_rivals_photos.sql (Supabase → SQL Editor).' : 'Фото пока нет. Агент присылает фото точки, полки или вывески своему ассистенту в Telegram — оно появится здесь. Можно добавить и самому.'}</p>`,
+        { cls: 'w12', tools: KB.photoNoSql ? '' : '<label class="btn gray sm kb-up">＋ Фото<input type="file" accept="image/*" multiple hidden id="kbPh"></label>' })}
+      <div id="kbVis"></div>
       <div class="kb-quick panel"><textarea id="kbQt" rows="2" placeholder="Быстро записать: что нового о клиенте (цена, договор, с кем работает, что любит)…"></textarea>
         <div class="kb-qr"><select id="kbQc" aria-label="Раздел">${KB.CATS.map(([k, i, t]) => `<option value="${k}" ${k === 'note' ? 'selected' : ''}>${i} ${t}</option>`).join('')}</select><button class="btn" id="kbQs" type="button">Записать</button></div>
         <small class="mut">Цены и договоры удобнее через «＋ Записать» или голосом JUMAVOY — он сам разложит по разделам.</small></div>
@@ -343,6 +449,16 @@ window.EXT_PAGES.kb = async el => {
     const e = list.find(x => x.name === P.c) || list.find(x => x.key === KB.norm(P.c)); if (!e) return;
     const byId = id => e.all.find(r => r.id === +id);
     const card = $('#kbCard', body); if (card) card.onclick = () => CARD.open(e.name);
+    KB.fill(body);
+    body.querySelectorAll('[data-ph]').forEach(b => b.onclick = () => KB.view(e.photos.find(p => p.id === +b.dataset.ph), () => { list = KB.build(d); draw(); }));
+    const up = $('#kbPh', body);
+    if (up) up.onchange = async () => {
+      const files = [...up.files]; if (!files.length) return;
+      toast(files.length > 1 ? `Загружаю ${files.length} фото…` : 'Загружаю фото…');
+      try { for (const fl of files) await KB.upload(fl, { kind: 'client', client: e.kbName || e.name, crm_client: e.inCrm ? e.name : null }); toast('Фото добавлено'); list = KB.build(d); draw(); }
+      catch (err) { toast('Не удалось: ' + (err.message || err)); }
+    };
+    KB.visitsInto($('#kbVis', body), e);
     $('#kbAdd', body).onclick = () => form(e);
     body.querySelectorAll('[data-addc]').forEach(b => b.onclick = () => form(e, { category: b.dataset.addc }));
     body.querySelectorAll('[data-ed]').forEach(b => b.onclick = () => { const r = byId(b.dataset.ed); form(e, r, r.id); });
@@ -441,6 +557,15 @@ addEventListener('online', () => KB.flush().then(() => { if (/^#\/kb/.test(locat
 .kb-freshp{border-color:#bfe0c4;margin-bottom:12px}.kb-fn li{padding:5px 0;font-size:14px;border-top:1px solid var(--line)}.kb-fn li:first-child{border-top:0}
 .kb-form .kb-sides{display:flex;flex-direction:column;gap:6px}.kb-form .kb-sides label{display:flex;gap:8px;align-items:center;font-weight:400}
 .kb-form [hidden]{display:none!important}
+.kb-pc{display:inline-block;font-size:11px;font-weight:500;padding:1px 6px;border-radius:9px;background:var(--card-2,#f1f3f7);color:var(--text-2);vertical-align:middle}
+.kb-notep{border-color:var(--brand-50,#d9e6fb);margin-bottom:12px}.kb-note{white-space:pre-wrap;font-size:14.5px;line-height:1.5;margin-bottom:6px}
+.kb-ph{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px}
+.kb-pt{position:relative;padding:0;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--card-2,#f1f3f7);cursor:pointer;aspect-ratio:1}
+.kb-pt img{width:100%;height:100%;object-fit:cover;display:block}
+.kb-pt span{position:absolute;left:0;right:0;bottom:0;padding:3px 6px;font-size:11px;color:#fff;background:linear-gradient(transparent,rgba(0,0,0,.65));text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kb-up{cursor:pointer}.kb-vh{margin:0 0 2px}.kb-vh b{color:var(--text)}
+.kb-pm{max-width:min(920px,96vw)}.kb-big{background:#111;border-radius:10px;overflow:hidden;display:flex;justify-content:center}.kb-big img{max-width:100%;max-height:72vh;display:block}
+.kb-bigm{margin-top:10px}
 [data-theme=dark] .kb-warn{background:#2b2514;color:#f3dc9a;border-color:#5a4a1c}[data-theme=dark] .kb mark{background:#6b5410}
 [data-theme=dark] .kb-new{background:#173a22;color:#8fe0a8}[data-theme=dark] .kb-side.buy{background:#1a2b4d;color:#9cc0ff}[data-theme=dark] .kb-side.sell{background:#3d2a12;color:#ffc27a}
 @media (max-width:640px){.kb .page-head .actions{width:100%}.kb .page-head .actions #kbNew{flex:1}.kb-tiles{grid-template-columns:1fr 1fr;gap:8px}.kb-tile{padding:11px 12px}.kb-tv{font-size:22px}
