@@ -188,6 +188,7 @@ test('money of the day from LINKO lists: cancelled orders out, only payments (ty
     orders: [
       { created_date: '2026-11-23T10:00:00', status: '3', total_price: '840.00', 'currency.name': 'USD', 'user.first_name': "Xamroxo'ja", 'user.second_name': 'Abduvaliyev' },
       { created_date: '2026-11-23T10:05:00', status: '4', total_price: '1164.24', 'currency.name': 'USD', 'user.first_name': "Xamroxo'ja", 'user.second_name': 'Abduvaliyev' },
+      { created_date: '2026-11-23T10:07:00', status: '5', total_price: '3652.88', 'currency.name': 'USD', 'user.first_name': "Xamroxo'ja", 'user.second_name': 'Abduvaliyev' }, // a request not accepted yet: not sold in LINKO
       { created_date: '2026-11-23T18:00:00', status: '3', total_price: '840.00', 'currency.name': 'USD', 'user.first_name': "Xamroxo'ja", 'user.second_name': 'Abduvaliyev' },
       { created_date: '2026-11-24T09:00:00', status: '3', total_price: '100', 'currency.name': 'UZS', 'user.first_name': 'Adxamjon', 'user.second_name': 'Umarov' },
     ],

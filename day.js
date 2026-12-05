@@ -70,14 +70,14 @@ addEventListener('DOMContentLoaded', () => {
 });
 
 EXT_PAGES.dayplan = async el => {
-  el.innerHTML = '<div class="page-head"><div><h2>План агентов на день</h2><div class="sub">Загружаю…</div></div></div>';
+  el.innerHTML = '<div class="page-head"><div><h2>План продаж на день</h2><div class="sub">Загружаю…</div></div></div>';
   const R = await DAY.rows(true); if (!el.isConnected) return;
-  if (!R) { el.innerHTML = `<div class="page-head"><div><h2>План агентов на день</h2></div></div>${UI.empty('Данных пока нет', 'План на день считается из выгрузки LINKO «Баланс клиентов» и планов агентов.', '<a class="btn" href="#/up">Загрузить данные</a>')}`; return; }
+  if (!R) { el.innerHTML = `<div class="page-head"><div><h2>План продаж на день</h2></div></div>${UI.empty('Данных пока нет', 'План на день считается из выгрузки LINKO «Баланс клиентов» и планов агентов.', '<a class="btn" href="#/up">Загрузить данные</a>')}`; return; }
   const cf = DAY.cfg(), m = DAY.m, sum = k => R.list.reduce((s, r) => s + (r[k] || 0), 0), hasPlan = R.list.some(r => r.a.plan > 0 || r.a.pool > 0);
   const cell = (fact, need) => `<td class="n">${fact == null ? '<span class="mut">—</span>' : `<b class="${fact >= need && need > 0 ? 'pos' : ''}">${m(fact)}</b>`}</td><td class="n">${m(need)}</td><td>${need > 0 ? `<div class="lbbar" style="min-width:70px;margin:0"><i style="width:${Math.min(1, (fact || 0) / need) * 100}%;background:${(fact || 0) >= need ? '#30d158' : (fact || 0) >= need * 0.6 ? '#ff9f0a' : '#ff453a'}"></i></div>` : '<span class="pill good">план закрыт</span>'}</td>`;
   const hours = (v, a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i).map(h => `<option value="${h}" ${+v === h ? 'selected' : ''}>${h}:00</option>`).join('');
   const cloud = typeof AC !== 'undefined' && AC.cloud(), tgOn = !!CRMLocal.ext().tg?.token, noChat = R.list.filter(r => !r.chat).map(r => r.agent);
-  el.innerHTML = `<div class="page-head"><div><h2>План агентов на день</h2><div class="sub">${UI.dateRu(R.t0)} · сколько каждому продать и собрать сегодня, чтобы закрыть план периода · факт — с прошлой выгрузки LINKO</div></div>
+  el.innerHTML = `<div class="page-head"><div><h2>План продаж на день</h2><div class="sub">${UI.dateRu(R.t0)} · сколько каждому продать и собрать сегодня, чтобы закрыть план периода · факт — с прошлой выгрузки LINKO</div></div>
       <div class="actions"><button class="btn gray" id="dpAm" type="button">Отправить план сейчас</button><button class="btn" id="dpPm" type="button">Отправить итог сейчас</button></div></div>
     ${hasPlan ? '' : '<div class="lbnote warn">Планы агентов на период не заданы — задайте их в «Продажи → Клиенты и план», иначе план на день будет нулевым.</div>'}
     <div class="kpis">${UI.tile('Команде продать сегодня', m(sum('needS')), { sub: sum('dS') ? `уже продано ${m(sum('dS'))}` : 'продаж за день пока нет' })}

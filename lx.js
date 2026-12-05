@@ -85,9 +85,12 @@ const LX = {
   sym(cur) { return !cur || /usd|\$|долл/i.test(cur) ? '$' : cur + ' '; },
   u(cur) { return !cur || /usd|\$|долл/i.test(cur) ? ' $' : ' ' + cur; },
   money(v, cur) { return LX.sym(cur) + UI.fmt0(v); },
-  // LINKO API gives the order status as a number: 1 — new, 3 — shipped, 4 — cancelled (old exports had words)
-  dead: s => { const t = String(s ?? '').trim().toLowerCase(); return t === '4' || /cancel|reject|отмен|отклон/.test(t); },
-  ORDER_ST: { 1: 'новый', 3: 'отгружен', 4: 'отменён', new: 'новый', requested: 'запрошен', request: 'запрошен', unconfirmed: 'не подтверждён', confirmed: 'подтверждён', accepted: 'принят', ready: 'готов к отгрузке', given: 'отгружен', delivering: 'в пути', on_way: 'в пути', delivered: 'доставлен', finished: 'завершён', done: 'завершён', cancelled: 'отменён', canceled: 'отменён', rejected: 'отклонён', returned: 'возвращён', draft: 'черновик' },
+  // LINKO API gives the order status as a number: 1 — new, 3 — shipped, 4 — cancelled, 5 — a request nobody has accepted yet
+  // (old exports had words). Status 5 is not a sale in LINKO's client balance (05.12: №5439 $3 652,88 — «Продано» without it),
+  // so it is left out of every sum like a cancelled one until LINKO accepts it; the orders page lists it apart as «ждёт подтверждения».
+  dead: s => { const t = String(s ?? '').trim().toLowerCase(); return t === '4' || t === '5' || /cancel|reject|отмен|отклон|request|запрос|unconfirm/.test(t); },
+  wait: s => { const t = String(s ?? '').trim().toLowerCase(); return t === '5' || /request|запрос|unconfirm/.test(t); },
+  ORDER_ST: { 1: 'новый', 3: 'отгружен', 4: 'отменён', 5: 'ждёт подтверждения', new: 'новый', requested: 'запрошен', request: 'запрошен', unconfirmed: 'не подтверждён', confirmed: 'подтверждён', accepted: 'принят', ready: 'готов к отгрузке', given: 'отгружен', delivering: 'в пути', on_way: 'в пути', delivered: 'доставлен', finished: 'завершён', done: 'завершён', cancelled: 'отменён', canceled: 'отменён', rejected: 'отклонён', returned: 'возвращён', draft: 'черновик' },
   st2: s => LX.ORDER_ST[String(s).toLowerCase()] || String(s ?? '—'),
   closed: s => LX.dead(s) || String(s ?? '').trim() === '3' || /deliver|finish|done|return|достав|заверш/i.test(String(s)),
   PAY_T: { cash: 'наличные', bank: 'перечисление', card: 'карта / перечисление', transfer: 'перевод', terminal: 'терминал', click: 'Click', payme: 'Payme' },
@@ -137,15 +140,33 @@ const LX = {
         const grew = (r.paid || 0) - (before.get(r.client) || 0); if (grew <= 0.005) continue;
         const tx = (byClient.get(r.client) || []).filter(p => p.ts > t1 && p.ts <= t2).reduce((a, p) => a + p.amount, 0);
         const extra = grew - tx;
-        if (extra > 0.005) payments.push({ date: u.taken_at, time: '', ts: t2, amount: Math.round(extra * 100) / 100, type: 'по балансу', ptype: 'card', cur: '', client: r.client, agent: LX.clientAgent(r.client, ''), by: '', courier: '', bal: true });
+        if (extra > 0.005) payments.push({ date: u.taken_at, time: '', ts: t2, amount: Math.round(extra * 1e6) / 1e6, type: 'по балансу', ptype: 'card', cur: '', client: r.client, agent: LX.clientAgent(r.client, ''), by: '', courier: '', bal: true });
       }
+    }
+    // A client's «по балансу» payments can never be more than LINKO's «Оплачено» for the period minus his listed payments.
+    // Without this cap a snapshot window shifted by the 16–17 grace upload (made on the 18th) missed a real payment of the 18th
+    // and counted it a second time «по балансу» (05.12: Toshloq Boburjon Spets 597,52 instead of LINKO 298,76; period +$319).
+    const last = ups.filter(u => !firstTx || u.taken_at >= firstTx).pop();
+    if (last) {
+      const paidL = new Map((last.rows || []).map(r => [r.client, r.paid || 0]));
+      const txOf = new Map(); for (const p of payments) if (!p.bal && p.date >= last.period_from && p.ts <= at(last)) txOf.set(p.client, (txOf.get(p.client) || 0) + p.amount);
+      const room = new Map(), drop = new Set();
+      for (const p of payments.filter(x => x.bal).sort((a, b) => b.ts - a.ts)) { // newest first keep their place
+        if (!room.has(p.client)) room.set(p.client, Math.max(0, (paidL.get(p.client) || 0) - (txOf.get(p.client) || 0)));
+        const left = room.get(p.client);
+        if (left <= 0.005) { drop.add(p); continue; }
+        if (p.amount > left) p.amount = Math.round(left * 1e6) / 1e6;
+        room.set(p.client, left - p.amount);
+      }
+      if (drop.size) for (let i = payments.length - 1; i >= 0; i--) if (drop.has(payments[i])) payments.splice(i, 1);
     }
     const ordsAll = LX.mapOrds(orders.filter(inCur)), ords = ordsAll.filter(o => !LX.dead(o.status)), dead = ordsAll.filter(o => LX.dead(o.status));
     const returns = rets.filter(r => (!r['currency.name'] || r['currency.name'] === (LX.curOf(rets) || cur)) && !/cancel|reject|отмен|отклон/i.test(String(r.status ?? ''))).map(r => ({ date: LX.day(r.created_date), status: r.status, sum: LX.n(r.total_price), client: r['client.name'] || '', agent: r['client.name'] ? LX.clientAgent(r['client.name'], LX.person(r, 'responsible_agent')) : LX.agentName(LX.person(r, 'responsible_agent')) || 'Без агента', reason: [r.reason, r.comment].filter(Boolean).join(' · ') }));
     return (LX.cache = { cur, payCur, lines, payments, skipped, ords, dead, returns });
   },
   // LINKO order rows / order product rows → the rows the pages use
-  mapOrds(orders) { return orders.map(o => ({ id: o.id, date: LX.day(o.created_date), time: String(o.created_date || '').slice(11, 16), status: o.status, ptype: o.payment_type, sum: LX.n(o.total_price), fact: LX.n(o.fact_price), ret: LX.n(o.total_return_price), paid: !!o.is_paid, deliver: LX.day(o.date_delivery), client: o['client.name'] || '', address: o['market.address'] || '', agent: o['client.name'] ? LX.clientAgent(o['client.name'], LX.person(o, 'user')) : LX.agentName(LX.person(o, 'user')) || 'Без агента' })); },
+  // the order's sum unrounded: total_price comes rounded to cents, fact_price (= sum − returns) is exact — 56 roundings drifted «Продано» by a cent
+  mapOrds(orders) { return orders.map(o => ({ id: o.id, date: LX.day(o.created_date), time: String(o.created_date || '').slice(11, 16), status: o.status, ptype: o.payment_type, sum: o.fact_price != null && o.fact_price !== '' ? LX.n(o.fact_price) + LX.n(o.total_return_price) : LX.n(o.total_price), fact: LX.n(o.fact_price), ret: LX.n(o.total_return_price), paid: !!o.is_paid, deliver: LX.day(o.date_delivery), client: o['client.name'] || '', address: o['market.address'] || '', agent: o['client.name'] ? LX.clientAgent(o['client.name'], LX.person(o, 'user')) : LX.agentName(LX.person(o, 'user')) || 'Без агента' })); },
   mapLines(items, ordById) {
     return items.map(i => {
       const o = ordById.get(i.order_id) || {}, client = o['client.name'] || '', qty = LX.n(i.amount), ret = LX.n(i.return_amount), price = LX.n(i.price);
@@ -376,7 +397,7 @@ EXT_PAGES.lxday = async el => {
     </span>`;
   body.innerHTML = `<div class="bar">${LX.agentSel(agentsAll)}${perBar}</div>${xNote}
     <div class="kpis">${factTile('Сегодня', t0, t0, `${today.length} заказов · ${clientsToday} клиентов · данные на ${LX.ordAt() ? new Date(LX.ordAt()).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : '—'}`, true)}${factTile('Вчера', y0, y0, `${onDay(y0).length} заказов`)}${factTile('За 7 дней', wk, t0, `${O.filter(o => o.date >= wk).length} заказов`)}${factTile('За период — фактически', '', '9999', `${O.length} заказов`, false, true)}</div>
-    ${deadShown.length ? `<p class="mut" style="margin:8px 0">🚫 Отменено ${Q ? 'по поиску' : perLbl}: ${deadShown.map(o => `№${esc(o.id)} ${esc(o.client)} <b>${$$(o.sum)}</b>`).join(' · ')} — в суммы не входят.</p>` : ''}
+    ${[[deadShown.filter(o => !LX.wait(o.status)), '🚫 Отменено'], [deadShown.filter(o => LX.wait(o.status)), '⏳ Ждут подтверждения в LINKO']].map(([l, t]) => l.length ? `<p class="mut" style="margin:8px 0">${t} ${Q ? 'по поиску' : perLbl}: ${l.map(o => `№${esc(o.id)} ${LX.cl(o.client)} <b>${$$(o.sum)}</b>`).join(' · ')} — в суммы не входят.</p>` : '').join('')}
     <div class="grid">
     ${UI.panel('Заказано по дням', days.length > 1 ? CH.columns(days.slice(-31).map(d => ({ label: UI.dm(d), values: [sum(onDay(d))] })), [{ name: 'Заказы', color: 'var(--c1)' }], { fmt: f, height: 230 }) : '<p class="mut">Мало дней для графика.</p>', { cls: 'w12' })}
     ${UI.panel(`${perCap} по агентам`, shown.length ? CH.hbars(LX.sumBy(shown, 'agent').map(([label, value]) => ({ label: `${label} (${shown.filter(o => o.agent === label).length})`, value })), { unit: LX.u(M.cur), fmt: f }) : '<p class="mut">За этот период заказов нет.</p>', { cls: 'w6' })}

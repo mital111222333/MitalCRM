@@ -223,6 +223,7 @@ const KB = {
   build(d) {
     const by = new Map(), crmBy = new Map();
     for (const c of d.empty ? [] : d.clients) {
+      if (!/\p{L}/u.test(c.name || '')) continue; // LINKO placeholders «.», «..» … are not clients
       const k = KB.norm(c.name);
       const e = { key: k, name: c.name, crm: c, inCrm: true, agent: c.agent || KB.NOAG, region: KB.regionOf(c.agent) || KB.NOREG, facts: [], all: [], kbName: '' };
       by.set(k, e); crmBy.set(c.name, e);

@@ -220,7 +220,7 @@ function BAL_PATH_(from, to) { return 'stats/client_balances_expanded/?only_out_
 function balRows_(list) {
   return (list || []).filter(c => c && typeof c === 'object' && 'currencies' in c).map(c => {
     const u = (c.currencies || []).filter(x => instUsd_(x.name))[0] || {};
-    return { id: c.client_id != null ? c.client_id : c.id, name: String(c.name || '').trim(), b: Math.round(n_(u.end_balance) * 100) / 100 };
+    return { id: c.client_id != null ? c.client_id : c.id, name: String(c.name || '').trim(), b: Math.round(n_(u.end_balance) * 1e6) / 1e6 }; // unrounded: 275 per-client cent roundings drifted the total by cents (140 709,97 vs LINKO 140 709,91)
   });
 }
 // { normalized name → what the client owes (0 if he owes nothing) }, or null when there is no balance yet (then the old debtors numbers are used)

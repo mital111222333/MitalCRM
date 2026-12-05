@@ -262,7 +262,8 @@ export type DayMoney = { orders: number; orders_n: number; paid: number; paid_n:
 // kept to 1e-6, not to cents: a period total is the sum of its days, and days rounded to cents drift by a cent (2 420,22 vs LINKO 2 420,21)
 const r2 = (v: number) => Math.round(v * 1e6) / 1e6;
 const usd = (c: unknown) => !c || /usd|\$|долл/i.test(String(c));
-const dead = (s: unknown) => { const t = String(s ?? '').trim().toLowerCase(); return t === '4' || /cancel|reject|отмен|отклон/.test(t); };
+// status 5 = a request nobody accepted yet: LINKO's client balance does not count it as sold (05.12 №5439 $3 652,88)
+const dead = (s: unknown) => { const t = String(s ?? '').trim().toLowerCase(); return t === '4' || t === '5' || /cancel|reject|отмен|отклон|request|запрос|unconfirm/.test(t); };
 const nn = (s: unknown) => norm(s).replace(/\s+/g, ' ');
 const who = (o: any) => nn([o?.['user.first_name'], o?.['user.second_name']].filter(Boolean).join(' '));
 export const moneyKey = (day: string, name: string) => day + '|' + nn(name);
@@ -272,7 +273,7 @@ export function moneyOf(data: any): Map<string, DayMoney> {
   for (const o of Array.isArray(data?.orders) ? data.orders : []) {
     const day = String(o?.created_date || '').slice(0, 10), n = who(o);
     if (!/^\d{4}-\d\d-\d\d$/.test(day) || !n || dead(o.status) || !usd(o['currency.name'])) continue;
-    const m = at(day, n); m.orders += +o.total_price || 0; m.orders_n++;
+    const m = at(day, n); m.orders += o.fact_price != null && o.fact_price !== '' ? (+o.fact_price || 0) + (+o.total_return_price || 0) : +o.total_price || 0; m.orders_n++; // exact: total_price is rounded to cents
   }
   for (const p of Array.isArray(data?.pays) ? data.pays : []) {
     const day = String(p?.created_date || '').slice(0, 10), n = who(p), t = +p.type;

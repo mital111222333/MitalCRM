@@ -140,7 +140,7 @@ EXT_PAGES.my = async el => {
   const R = REP.day(d);
   const low = (d.low?.items || []).filter(i => i.status && i.status !== 'ok').slice(0, 6);
   el.innerHTML = `<div class="page-head"><div><h2>Мой день</h2><div class="sub">${UI.dateRu(t0)} · данные LINKO на ${UI.dateRu(d.upload.taken_at)}</div></div>
-      <div class="actions no-print">${REP.dayTools}<a class="btn gray" href="#/dayplan">План агентов</a><a class="btn" href="#/collect">Очередь сбора</a></div></div>
+      <div class="actions no-print">${REP.dayTools}<a class="btn gray" href="#/dayplan">План продаж на день</a><a class="btn" href="#/collect">Очередь сбора</a></div></div>
     ${REP.hero(d)}
     <div class="kpis">
       ${UI.tile('Сегодня собрать', m(needC), { sub: needC > 0 ? 'чтобы закрыть план сбора к концу периода' : 'план сбора закрыт или не задан' })}

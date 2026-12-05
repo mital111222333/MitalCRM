@@ -220,6 +220,31 @@ document.addEventListener('click', e => {
   if (a.dataset.client) CARD.open(a.dataset.client);
   else { AGP.agent = a.dataset.agent; if (location.hash === '#/agent') route(); else location.hash = '#/agent'; }
 });
+// a client name shown as plain text on any page (Пульс, Договоры, Накладные, На проверке, Сводка, Задания…) opens the client card too:
+// a cell whose whole text is exactly a client of the latest LINKO balance gets data-client. Links, buttons and the client
+// base (its own dossier links) are left alone. Runs after each redraw of the page, a little later, so typing is never slowed.
+(() => {
+  let names = null, namesAt = 0, timer = 0;
+  const known = () => {
+    if (names && Date.now() - namesAt < 60000) return names;
+    try { const S = CRMLocal.engine.getState(), u = S.ag.uploads.slice().sort((a, b) => (a.taken_at < b.taken_at ? 1 : a.taken_at > b.taken_at ? -1 : b.id - a.id))[0]; names = new Set((u?.rows || []).map(r => String(r.client || '').trim()).filter(n => n.length > 2)); namesAt = Date.now(); }
+    catch { names = names || new Set(); }
+    return names;
+  };
+  const scan = () => {
+    timer = 0;
+    const page = document.getElementById('page'); if (!page || /^#\/kb\b/.test(location.hash)) return;
+    const N = known(); if (!N.size) return;
+    for (const e of page.querySelectorAll('td, b, strong, span, div.ct-sub, small, li')) {
+      if (e.childElementCount || e.dataset.client) continue;
+      const t = e.textContent.trim(); if (!N.has(t) || e.closest('a,button,label,select,[data-client],[data-agent],[contenteditable],.modal-bg')) continue;
+      e.dataset.client = t; e.classList.add('clink'); e.setAttribute('role', 'link'); e.title = e.title || 'Открыть карточку клиента';
+    }
+  };
+  const later = () => { if (!timer) timer = setTimeout(scan, 250); };
+  const start = () => { const page = document.getElementById('page'); if (!page) return setTimeout(start, 500); new MutationObserver(later).observe(page, { childList: true, subtree: true }); later(); };
+  start();
+})();
 // windows close with Esc and when you go to another section
 addEventListener('hashchange', () => document.querySelectorAll('.modal-bg').forEach(m => m.remove()));
 document.addEventListener('keydown', e => { if (e.key === 'Escape') { const all = document.querySelectorAll('.modal-bg'); if (all.length) all[all.length - 1].remove(); } });
