@@ -114,6 +114,8 @@ const FIELD = {
     const D = { range: [a, b], days: FIELD.daysOf([a, b]), withToday, scope, sups, cfg: cfg.data || [], noHistory: !!days.error,
       live: f(live.data), visits: f(visits.data), routes: f(routes.data), events: f(events.data), rows: f(days.data),
       vr: vrep.error ? [] : vrep.data || [], mr: mrep.error ? [] : mrep.data || [] };
+    // 04.12: the agent's voices (Telegram file_id) — read apart, no column yet → the reports show without the 🎧
+    if (window.RPT?.withVoices) await Promise.all([RPT.withVoices(sb, 'team_visit_reports', D.vr), RPT.withVoices(sb, 'team_reports', D.mr)]);
     // today without a GPS-history row yet (rebuilt every 15 min): the live visits stand in for it
     if (withToday) for (const l of D.live) {
       if (D.rows.some(r => r.day === t && r.device_id === l.device_id)) continue;
@@ -748,7 +750,7 @@ EXT_PAGES.field = async el => {
   $('#fdSet', el).onclick = () => D && FIELD.settings(D, draw);
   await draw();
   // live refresh every 30 s while today is shown; not while a day is opened (it would rebuild the map under the person)
-  FIELD.timer = setInterval(() => { if (FIELD.range()[1] >= FIELD.today() && !document.hidden && !S.focus && !S.agent) draw(true); }, 30000);
+  FIELD.timer = setInterval(() => { if (FIELD.range()[1] >= FIELD.today() && !document.hidden && !S.focus && !S.agent && !window.RPT?.playing?.(el)) draw(true); }, 30000);
   FIELD.tick = setInterval(() => { if (!el.isConnected) { clearInterval(FIELD.tick); return; } FIELD.paintTimers(el); }, 1000);
 };
 window.FIELD = FIELD;

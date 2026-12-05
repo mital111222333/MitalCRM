@@ -50,6 +50,7 @@ const RPT = {
     sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
     store: '<path d="M3 10 5 4h14l2 6"/><path d="M4 10v10h16V10"/><path d="M3 10h18"/><path d="M10 20v-5h4v5"/>',
     alert: '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
+    play: '<path d="M8 5.5v13l10-6.5z"/>',
     mic: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5"/>',
     cash: '<rect x="2" y="6" width="20" height="13" rx="2"/><circle cx="12" cy="12.5" r="2.5"/><path d="M6 12.5h.01M18 12.5h.01"/>',
     target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
@@ -78,7 +79,8 @@ const RPT = {
     ]);
     const err = m.error || v.error;
     if (err) throw new Error(/team_|relation|permission/i.test(err.message || '') ? 'Отчёты ещё не подключены к этой базе (миграция 20261201000002_team_visit_reports.sql)' : err.message || String(err));
-    return { morning: m.data || [], visits: v.data || [] };
+    const [mo, vi] = await Promise.all([RPT.withVoices(sb, 'team_reports', m.data || []), RPT.withVoices(sb, 'team_visit_reports', v.data || [])]);
+    return { morning: mo, visits: vi };
   },
   async search(q) {
     const sb = RPT.sb(); if (!sb) return { morning: [], visits: [] };
@@ -177,7 +179,48 @@ const RPT = {
     </ul></section>`;
   },
   field: (l, x) => (x ? `<div><dt>${l}</dt><dd>${x}</dd></div>` : ''),
-  words: t => (t ? `<div class="rp-words"><div class="rp-wh">${RPT.i('mic')}Что сказал агент (распознанный голос)</div><pre>${esc(t)}</pre></div>` : ''),
+  // 04.12: the agent's own voices next to the text (the audio stays in Telegram; team-bot?act=voice streams it with this login)
+  words: (t, kind, row) => {
+    const vs = Array.isArray(row?.voices) ? row.voices : [];
+    if (!t && !vs.length) return '';
+    const sec = x => { const k = Math.max(0, Math.round(+x || 0)); return Math.floor(k / 60) + ':' + String(k % 60).padStart(2, '0'); };
+    const play = vs.length ? `<div class="rp-voices">${vs.map((x, i) => `<button type="button" class="rp-play" data-rpv="${kind}:${row.id}:${i}" aria-label="Прослушать голосовое ${esc(x.t || '')}">${RPT.i('play')}<span>${esc(x.t || '🎤')}</span><small>${sec(x.sec)}</small></button>`).join('')}</div>` : '';
+    return `<div class="rp-words"><div class="rp-wh">${RPT.i('mic')}Что сказал агент (распознанный голос)</div>${play}${t ? `<pre>${esc(t)}</pre>` : ''}</div>`;
+  },
+  // voices are read apart from the reports: before the SQL 20261204000002_team_voices.sql there is no column — the page works without it
+  async withVoices(sb, table, rows) {
+    const ids = (rows || []).map(r => r.id).filter(Boolean);
+    if (!sb || !ids.length) return rows;
+    try {
+      const m = new Map();
+      for (let i = 0; i < ids.length; i += 300) {
+        const { data, error } = await sb.from(table).select('id,voices').in('id', ids.slice(i, i + 300));
+        if (error) return rows;
+        for (const r of data || []) m.set(r.id, r.voices || []);
+      }
+      for (const r of rows) r.voices = m.get(r.id) || [];
+    } catch (_) { /* no voices — the text is still there */ }
+    return rows;
+  },
+  async playVoice(btn) {
+    const [k, id, i] = String(btn.dataset.rpv || '').split(':');
+    const sb = RPT.sb(); if (!sb) return;
+    btn.disabled = true; btn.classList.add('busy');
+    try {
+      const { data: { session } } = await sb.auth.getSession();
+      if (!session) throw new Error('Войдите в CRM');
+      const base = sb.supabaseUrl || 'https://oxchgcfyzszemqlvdjjr.supabase.co';
+      const r = await fetch(`${base}/functions/v1/team-bot?act=voice&k=${encodeURIComponent(k)}&id=${encodeURIComponent(id)}&i=${encodeURIComponent(i)}`, { headers: { Authorization: 'Bearer ' + session.access_token } });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Не удалось загрузить голосовое');
+      const a = document.createElement('audio');
+      a.controls = true; a.className = 'rp-audio'; a.src = URL.createObjectURL(await r.blob());
+      btn.replaceWith(a); a.play().catch(() => {});
+    } catch (e) {
+      btn.disabled = false; btn.classList.remove('busy');
+      btn.title = e.message; btn.classList.add('err');
+      window.toast ? window.toast(e.message) : alert(e.message);
+    }
+  },
   flagsBox: fl => (Array.isArray(fl) && fl.length ? `<div class="rp-flags" role="note">${RPT.i('alert')}<ul>${fl.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''),
   comp: c => esc([c.product, c.competitor && '«' + c.competitor + '»'].filter(Boolean).join(' у ')) + (c.price ? ' — ' + RPT.money(c.price, c.currency) + (c.unit ? '/' + esc(c.unit) : '') : ''),
 
@@ -196,7 +239,7 @@ const RPT = {
         ${RPT.field('Конкуренты', (d.competitors || []).map(RPT.comp).join('; '))}
         ${RPT.field('Следующий шаг', d.next ? esc(d.next) + (d.next_date ? ` <small>${RPT.dl(d.next_date)}</small>` : '') : '')}
         ${RPT.field('Проблемы и просьбы', esc((d.problems || []).concat(d.requests || []).join('; ')))}
-        ${RPT.field('По CRM на момент визита', esc(tags.join(' · ')))}</dl>${RPT.words(v.transcript)}`;
+        ${RPT.field('По CRM на момент визита', esc(tags.join(' · ')))}</dl>${RPT.words(v.transcript, 'vr', v)}`;
   },
   // one visit = one line; the details open on a tap (native <details>: keyboard and screen readers work as is)
   visit(v, showAgent) {
@@ -222,14 +265,14 @@ const RPT = {
       ${line ? `<span class="rp-vs">${esc(line)}</span>` : ''}</span>${hasMore ? RPT.i('chev', 'rp-chev') : ''}`;
     if (!hasMore) return `<li class="rp-v ${tone}" id="rpv-${v.id}"><div class="rp-vh static">${head}</div></li>`;
     return `<li class="rp-v ${tone}" id="rpv-${v.id}"><details data-rpw="${key}"${RPT.st.open[key] ? ' open' : ''}><summary class="rp-vh">${head}</summary>
-      <div class="rp-vd">${RPT.flagsBox(v.flags)}${det}${RPT.words(v.transcript)}</div></details></li>`;
+      <div class="rp-vd">${RPT.flagsBox(v.flags)}${det}${RPT.words(v.transcript, 'vr', v)}</div></details></li>`;
   },
   morning(m) {
     if (!m) return `<section class="rp-card rp-mo" aria-label="Утренний отчёт"><div class="rp-moh">${RPT.i('sun')}<b>Утренний отчёт</b>${RPT.badge('mut', 'не спрашивали')}</div></section>`;
     const st = RPT.morningState(m), d = m.data || {}, f = m.facts || {}, key = 'm' + m.id;
     const head = `<div class="rp-moh">${RPT.i('sun')}<b>Утренний отчёт</b><span class="rp-sub">о дне ${RPT.dl(m.about, true)}</span>${RPT.badge(st[0], st[1])}</div>`;
     if (m.status === 'off') return `<section class="rp-card rp-mo" id="rpm-${m.id}">${head}<p class="rp-dim">Агент нажал «Сегодня не работаю».</p></section>`;
-    if (!d.visits && m.status !== 'done') return `<section class="rp-card rp-mo" id="rpm-${m.id}">${head}<p class="rp-dim">${m.status === 'missed' ? 'Агент не ответил на утренние вопросы.' : `Вопросы отправлены в ${RPT.hm(m.asked_at)}, агент ещё не ответил.`}</p>${RPT.words(m.transcript)}</section>`;
+    if (!d.visits && m.status !== 'done') return `<section class="rp-card rp-mo" id="rpm-${m.id}">${head}<p class="rp-dim">${m.status === 'missed' ? 'Агент не ответил на утренние вопросы.' : `Вопросы отправлены в ${RPT.hm(m.asked_at)}, агент ещё не ответил.`}</p>${RPT.words(m.transcript, 'rep', m)}</section>`;
     const lk = new Map((f.visited || []).map(v => [v.client, v]));
     const res = v => [v.answer, v.ordered && `заказ: ${v.ordered}`, v.paid && `оплата ${RPT.money(v.paid, v.currency)}`].filter(Boolean).map(x => esc(String(x))).join(' · ') || '—';
     const rows = (d.visits || []).map(v => `<li><div class="rp-mc"><b>${esc(v.client)}</b>${lk.has(v.client) ? `<small>${esc((lk.get(v.client).acts || []).join(', ') || 'был по LINKO')}</small>` : Array.isArray(f.visited) ? '<small class="rp-red">нет в LINKO</small>' : ''}</div>
@@ -250,7 +293,7 @@ const RPT = {
       <details data-rpw="${key}"${RPT.st.open[key] ? ' open' : ''} class="rp-more"><summary>${RPT.i('chev', 'rp-chev')}Подробно: клиенты вчера (${(d.visits || []).length}), оплаты, конкуренты, план</summary>
         <p class="rp-facts">${RPT.i('chart')}${esc(crm)}</p>
         ${rows.length ? `<ul class="rp-mlist">${rows.join('')}</ul>` : ''}
-        ${blocks.length ? `<div class="rp-grid">${blocks.join('')}</div>` : ''}${RPT.words(m.transcript)}</details></section>`;
+        ${blocks.length ? `<div class="rp-grid">${blocks.join('')}</div>` : ''}${RPT.words(m.transcript, 'rep', m)}</details></section>`;
   },
   agentView(a, D, att) {
     const m = D.morning.find(r => r.user_id === a.id), vs = D.visits.filter(r => r.user_id === a.id);
@@ -366,6 +409,11 @@ details[open]>.rp-vh .rp-vs{-webkit-line-clamp:unset}
 .rp-flags{display:flex;gap:10px;padding:10px 14px;border-radius:12px;background:var(--rp-crit-bg);color:var(--rp-crit);font-size:14px}.rp-flags .rp-i{margin-top:2px}
 .rp-flags ul{margin:0;padding-left:16px}.rp-flags li{color:var(--text)}
 .rp-words{border-radius:12px;background:var(--rp-soft);padding:10px 14px}
+.rp-voices{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 2px}
+.rp-play{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:6px 12px;border-radius:999px;border:1px solid var(--rp-line,rgba(0,0,0,.12));background:var(--rp-card,#fff);color:var(--text);font:inherit;font-size:13px;font-weight:600;cursor:pointer}
+.rp-play small{font-weight:500;color:var(--rp-sub)}.rp-play:hover{border-color:var(--rp-acc)}.rp-play:focus-visible{outline:2px solid var(--rp-acc);outline-offset:2px}
+.rp-play.busy{opacity:.6;cursor:progress}.rp-play.err{border-color:var(--rp-crit)}
+.rp-audio{height:36px;max-width:100%;vertical-align:middle}
 .rp-wh{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--rp-sub)}
 .rp-words pre{white-space:pre-wrap;font:inherit;font-size:14px;line-height:1.55;margin:6px 0 0;max-width:80ch}
 .rp-moh{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}.rp-moh>b{font-size:16px}.rp-moh>.rp-i{color:var(--rp-sub)}
@@ -475,6 +523,9 @@ EXT_PAGES.reportsOld = async el => {
   await draw();
   // today: new answers come in all day — redraw quietly every minute (not while searching or typing)
   clearInterval(RPT.timer);
-  RPT.timer = setInterval(() => { if (!el.isConnected) { clearInterval(RPT.timer); return; } if (S.day === RPT.today() && !S.q && !document.hidden && !el.contains(document.activeElement)) draw(true); }, 60000);
+  RPT.timer = setInterval(() => { if (!el.isConnected) { clearInterval(RPT.timer); return; } if (S.day === RPT.today() && !S.q && !document.hidden && !el.contains(document.activeElement) && !RPT.playing(el)) draw(true); }, 60000);
 };
+// 04.12: a voice being listened to is never cut by a quiet redraw (here and in «Пульс»)
+RPT.playing = el => [...(el || document).querySelectorAll('audio.rp-audio')].some(a => !a.paused);
+if (!window.__rpVoice) { window.__rpVoice = 1; document.addEventListener('click', e => { const b = e.target.closest?.('[data-rpv]'); if (b) { e.preventDefault(); e.stopPropagation(); RPT.playVoice(b); } }, true); }
 window.RPT = RPT;
