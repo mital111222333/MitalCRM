@@ -227,7 +227,7 @@ document.addEventListener('click', e => {
   let names = null, namesAt = 0, timer = 0;
   const known = () => {
     if (names && Date.now() - namesAt < 60000) return names;
-    try { const S = CRMLocal.engine.getState(), u = S.ag.uploads.slice().sort((a, b) => (a.taken_at < b.taken_at ? 1 : a.taken_at > b.taken_at ? -1 : b.id - a.id))[0]; names = new Set((u?.rows || []).map(r => String(r.client || '').trim()).filter(n => n.length > 2)); namesAt = Date.now(); }
+    try { const S = CRMLocal.engine.getState(), u = S.ag.uploads.slice().sort((a, b) => (a.taken_at < b.taken_at ? 1 : a.taken_at > b.taken_at ? -1 : b.id - a.id))[0]; names = new Set((u?.rows || []).map(r => String(r.client || '').trim()).filter(n => n.length > 2)); namesAt = names.size ? Date.now() : 0; } // data not loaded yet: ask again next time
     catch { names = names || new Set(); }
     return names;
   };
@@ -242,8 +242,9 @@ document.addEventListener('click', e => {
     }
   };
   const later = () => { if (!timer) timer = setTimeout(scan, 250); };
-  const start = () => { const page = document.getElementById('page'); if (!page) return setTimeout(start, 500); new MutationObserver(later).observe(page, { childList: true, subtree: true }); later(); };
-  start();
+  // the whole document is watched: the app builds #page anew after sign-in, an observer on the first one would see nothing
+  new MutationObserver(later).observe(document.documentElement, { childList: true, subtree: true });
+  later();
 })();
 // windows close with Esc and when you go to another section
 addEventListener('hashchange', () => document.querySelectorAll('.modal-bg').forEach(m => m.remove()));
