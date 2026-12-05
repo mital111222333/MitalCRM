@@ -88,6 +88,7 @@ window.EXT_PAGES.rivals = async el => {
     <div class="kb-search"><input id="rvQ" type="search" placeholder="Поиск: бренд, товар (5W-30), клиент, условие («10+1», «отсрочка»)…" autocomplete="off" aria-label="Поиск по конкурентам"><span class="kb-qx" id="rvQx" hidden>✕</span></div>
     <div id="rvMsg"></div><div id="rvBody"><div class="soon">Загрузка…</div></div></div>`;
   const body = $('#rvBody', el), q = $('#rvQ', el);
+  if (typeof REV !== 'undefined') REV.banner($('.kb', el)); // 05.12: «N записей ждут вашей проверки» → #/review
   q.value = RV.q;
   let B = RV.brands();
 

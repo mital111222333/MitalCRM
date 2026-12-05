@@ -300,6 +300,7 @@ window.EXT_PAGES.kb = async el => {
     <div class="kb-search"><input id="kbQ" type="search" placeholder="Поиск: имя клиента, ориентир, телефон, бренд, поставщик…" autocomplete="off" enterkeyhint="search" aria-label="Поиск клиента"><span class="kb-qx" id="kbQx" hidden>✕</span></div>
     <div id="kbMsg"></div><div id="kbBody"><div class="soon">Загрузка…</div></div></div>`;
   const body = $('#kbBody', el), q = $('#kbQ', el);
+  if (typeof REV !== 'undefined') REV.banner($('.kb', el)); // 05.12: «N записей ждут вашей проверки» → #/review
   q.value = KB.q;
   const [d] = await Promise.all([REP.load(), KB.loadRegions()]);
   let list = KB.build(d);
