@@ -57,8 +57,6 @@ const AC = {
     const reqs = disc ? Object.entries(DS.cfg().req).filter(([, q]) => q.agent === agent).map(([id, q]) => ({ id, type: DS.ST[q.type]?.t || q.type, from: q.from, to: q.to, note: q.note || '', st: q.st, at: q.at })).sort((p, q) => String(q.at).localeCompare(String(p.at))).slice(0, 15) : [];
     // statuses of today and the days ahead + the permanent free schedule: the auto-loader (autolinko.gs) does not fine such a day
     const marks = disc ? Object.fromEntries(Object.keys(DS.cfg().abs).filter(dd => dd >= t0 && DS.cfg().abs[dd][agent]).map(dd => [dd, DS.cfg().abs[dd][agent]])) : {}, tSt = disc ? DS.status(t0, agent) : '';
-    // the weekly route (Агенты → Маршруты): day 1..6 → zone and clients in the visiting order
-    const R = CRMLocal.ext().routes?.[agent], route = R?.days ? Object.fromEntries(Object.entries(R.days).filter(([, v]) => v && (v.clients || []).length).map(([k, v]) => [k, { zone: v.zone || '', clients: (v.clients || []).slice(0, 80) }])) : null;
     const money = await AC.money(agent).catch(e => { console.warn('cabinet: calendar / contracts', e); return null; });
     const wh = AC.cfg().agents[agent]?.wh || '';
     const items = wh && stock ? stock.items.filter(i => i.cells[wh]).map(i => ({ name: i.name, art: i.art, brand: i.brand || '', available: i.cells[wh].available, total: i.cells[wh].total })).sort((x, y) => (x.brand || '').localeCompare(y.brand || '') || x.name.localeCompare(y.name)) : [];
@@ -70,7 +68,7 @@ const AC = {
       // debt and debtors from the same client list the agent sees (before: «должников 25» on the tile, 22 in the list)
       kpi: { sold: r2(a.sold), plan: r2(a.plan), paid: r2(a.paid), pool: r2(a.pool), debt: r2(clients.reduce((t, c) => t + (c.debt > 0 ? c.debt : 0), 0)), debtors: clients.filter(c => c.debt > 0).length, akb: a.akb, okb: a.okb },
       queue: typeof MY !== 'undefined' ? await MY.queueFor(agent).catch(() => []) : [], day: { sell: r2(a.need_sell_day), collect: r2(a.need_collect_day) },
-      board, clients, tasks: typeof ATK !== 'undefined' ? ATK.forAgent(agent, d) : [], route,
+      board, clients, tasks: typeof ATK !== 'undefined' ? ATK.forAgent(agent, d) : [], route: null,
       // the payment calendar (as Деньги → Календарь оплат, only his clients) and his contracts: one-time (spec) and long
       cal: money?.cal || null, contracts: money?.contracts || null,
       // the client card (tap a client's name): orders and their schedule, payments, by days, purchases

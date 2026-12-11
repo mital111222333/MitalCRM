@@ -8,7 +8,7 @@
     today: ['my', 'rday', 'signals', 'home', 'overview'],
     money: ['lxpay', 'debtprev', 'rdebt', 'lxage', 'ranalytics', 'balance', 'payments', 'cash'],
     sales: ['lxday', 'lxbrand', 'lxcross', 'lxprof', 'rsleep', 'orders', 'returns', 'rdays', 'rdyn'],
-    agents: ['agents', 'agent', 'leaders', 'amap', 'aclients', 'atasks', 'aup', 'gps', 'routes'],
+    agents: ['agents', 'agent', 'leaders', 'aclients', 'atasks', 'aup', 'gps', 'routes'],
     stock: ['wh', 'whstock', 'whlow', 'whmove', 'whup', 'whorder', 'stock'],
     chat: ['chat', 'tg'],
   };

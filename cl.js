@@ -11,7 +11,7 @@ EXT_PAGES.aclients = async el => {
   if (d.empty) return agEmpty(body);
   const S = clState, agents = [...new Set(d.clients.map(c => c.agent))].sort((a, b) => a.localeCompare(b));
   const per = d.upload.period_from, perEnd = d.forecast.period_end || d.upload.period_to;
-  const STAT = { '': 'Все клиенты', plan: 'С планом или пулом', noplan: 'Без плана и пула', isnew: '🆕 Новые клиенты', noroute: 'Не в маршруте', left: 'Не добирают пул', active: 'АКБ (активные)', idle: 'Неактивные', debt: 'Должники', idledebt: 'Должники без покупок', noagent: 'Без агента' };
+  const STAT = { '': 'Все клиенты', plan: 'С планом или пулом', noplan: 'Без плана и пула', isnew: '🆕 Новые клиенты', left: 'Не добирают пул', active: 'АКБ (активные)', idle: 'Неактивные', debt: 'Должники', idledebt: 'Должники без покупок', noagent: 'Без агента' };
   body.innerHTML = `<div class="bar"><input type="search" id="q" placeholder="Поиск клиента" style="flex:1;min-width:200px" value="${esc(S.q)}"><select id="ag"><option value="">Все агенты</option>${agents.map(a => `<option ${a === S.agent ? 'selected' : ''}>${esc(a)}</option>`).join('')}</select>
     <select id="st">${Object.entries(STAT).map(([k, v]) => `<option value="${k}" ${k === S.status ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
     <div class="planbar">
@@ -44,12 +44,10 @@ EXT_PAGES.aclients = async el => {
     if (f) f.innerHTML = `<tr><td class="needs-edit"></td><td><b>Итого (${list.length})</b></td><td></td><td class="n">${UI.fmt0(list.reduce((a, c) => a + c.b0, 0))}</td><td class="n"><b>${UI.fmt0(list.reduce((a, c) => a + c.sold, 0))}</b></td><td class="n">${UI.fmt0(list.reduce((a, c) => a + c.ret, 0))}</td><td class="n"><b>${UI.fmt0(list.reduce((a, c) => a + c.paid, 0))}</b></td><td class="n">${UI.fmt0(list.reduce((a, c) => a + c.b1, 0))}</td><td class="n"><b>${UI.fmt0(sp)}</b></td><td class="n"><b>${UI.fmt0(sl)}</b></td><td class="n"><b>${UI.fmt0(ms)}</b></td><td class="n"><b>${UI.fmt0(mp)}</b></td><td></td><td class="n"><b>${UI.fmt0(paid + mp)}</b>${sl ? `<br><small>${pctTxt(paid + mp, sl)} пула</small>` : ''}</td><td></td></tr>`;
   };
 
-  let RIDX = ROUTE.index();
   const draw = () => {
-    RIDX = ROUTE.index();
     S.q = $('#q', body).value; S.agent = $('#ag', body).value; S.status = $('#st', body).value;
     const q = S.q.toLowerCase();
-    list = d.clients.filter(c => (!q || c.name.toLowerCase().includes(q) || (c.phone || '').includes(q)) && (!S.agent || c.agent === S.agent) && (!S.status || (S.status === 'active' ? c.active : S.status === 'idle' ? !c.active : S.status === 'debt' ? c.b1 < 0 : S.status === 'idledebt' ? c.b1 < 0 && c.sold <= 0 : S.status === 'noagent' ? c.agent === 'Без агента' : S.status === 'noplan' ? !(c.plan > 0) && !(c.pool > 0) : S.status === 'isnew' ? ROUTE.isNew(c) : S.status === 'noroute' ? !RIDX.has(c.name) : S.status === 'left' ? c.pool > c.paid + (c.more_pool || 0) : c.plan > 0 || c.pool > 0)));
+    list = d.clients.filter(c => (!q || c.name.toLowerCase().includes(q) || (c.phone || '').includes(q)) && (!S.agent || c.agent === S.agent) && (!S.status || (S.status === 'active' ? c.active : S.status === 'idle' ? !c.active : S.status === 'debt' ? c.b1 < 0 : S.status === 'idledebt' ? c.b1 < 0 && c.sold <= 0 : S.status === 'noagent' ? c.agent === 'Без агента' : S.status === 'noplan' ? !(c.plan > 0) && !(c.pool > 0) : S.status === 'isnew' ? ROUTE.isNew(c) : S.status === 'left' ? c.pool > c.paid + (c.more_pool || 0) : c.plan > 0 || c.pool > 0)));
     const key = S.sort === 'done' ? (c => (c.plan > 0 ? c.sold / c.plan : -1)) : S.sort === 'expect' ? (c => c.paid + (c.more_pool || 0)) : (c => c[S.sort]);
     list.sort((a, b) => { const x = key(a), y = key(b); return (typeof x === 'string' ? x.localeCompare(y) : (x || 0) - (y || 0)) * S.dir; });
     $('#sum', body).innerHTML = `Показано <b>${list.length}</b> из ${d.clients.length} · долг: <b class="neg">$${UI.fmt0(list.reduce((s, c) => s + (c.b1 < 0 ? -c.b1 : 0), 0))}</b> · продано: <b>$${UI.fmt0(list.reduce((s, c) => s + c.sold, 0))}</b> · оплачено: <b>$${UI.fmt0(list.reduce((s, c) => s + c.paid, 0))}</b>`;

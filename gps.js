@@ -63,7 +63,7 @@ const GPS = {
       const w = LX.d('workday').find(r => LX.agentName([r.first_name, r.second_name].filter(Boolean).join(' ')) === agent);
       if (w) Object.assign(out, { plan: LX.n(w.total_tasks_by_market), done: LX.n(w.total_tasks_done_by_market), rej: LX.n(w.total_rejects), sales: LX.n(w.sales_fact), first: String(w['first_done_task_time.date'] || '').slice(11, 16) });
     }
-    const r = typeof ROUTE !== 'undefined' && ROUTE.dayOf(agent, t0); out.route = r ? r.clients : [];
+    out.route = [];
     return out;
   },
 };

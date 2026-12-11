@@ -37,7 +37,7 @@
   const SB = !link && sbUid && window.supabase?.createClient ? window.supabase.createClient(SB_URL, SB_KEY, { auth: { persistSession: true, autoRefreshToken: true, storageKey: 'crm_auth' } }) : null;
   const DATA_KEY = SB ? 'mital_me_data:' + sbUid : 'mital_me_data'; // a shared phone never shows the previous agent's cabinet
   const NO_ACT = 'Это отмечается в кабинете Telegram: кнопка «📱 Мой кабинет» в боте вашего руководителя.';
-  let tab = 'main', q = '', cf = 'all', calDay = '', routeDay = '', ctab = store.get('mital_ctab') || 'once', S = store.get(DATA_KEY), loading = false, doing = null;
+  let tab = 'main', q = '', cf = 'all', calDay = '', ctab = store.get('mital_ctab') || 'once', S = store.get(DATA_KEY), loading = false, doing = null;
 
   // ---------- the cabinet as an app on the phone: install button (Android / Chrome — one tap; iPhone — Safari → «На экран Домой») ----------
   let installEv = null;
@@ -751,25 +751,6 @@
       const on = body.querySelector('#calStrip .on'); if (on) on.scrollIntoView({ inline: 'center', block: 'nearest' });
       return;
     }
-    // ---------- Маршрут: the weekly route, today first; every stop with its debt, promise and phone ----------
-    if (tab === 'route') {
-      const R = S.route, DN = ['', 'Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота'];
-      if (!R || !Object.keys(R).length) { body.innerHTML = panel('🗺 Маршрут', '<p class="mut">Маршрут ещё не составлен. Попросите руководителя заполнить его в CRM: Агенты → Маршруты.</p>'); return; }
-      const wd0 = new Date(tashToday() + 'T12:00:00').getDay() || 1; // Sunday → Monday's route
-      if (!routeDay || !R[routeDay]) routeDay = R[wd0] ? String(wd0) : Object.keys(R)[0];
-      const by = new Map(S.clients.map(c => [c.name, c])), calBy = new Map(); for (const x of S.cal || []) if (x.st !== 'paid' && x.d <= tashToday()) calBy.set(x.client, (calBy.get(x.client) || 0) + x.s);
-      const D = R[routeDay], vis = S.disc?.days?.find(x => x.day === tashToday());
-      const stops = D.clients.map((n, i) => { const c = by.get(n) || { name: n }, due = calBy.get(n) || 0;
-        return `<div class="ccard"><div class="top"><b data-cl="${esc(n)}">${i + 1}. ${esc(n)}</b>${c.debt > 0 ? `<span class="amt neg">${$$(c.debt)}</span>` : '<span class="amt mut">долга нет</span>'}</div>
-          <div class="meta">${due ? `<span class="neg">💰 к оплате сейчас ${$$(due)}</span>` : ''}${c.promise ? `<span>🤝 обещал ${dm(c.promise.date)}${c.promise.sum ? ' · ' + $$(c.promise.sum) : ''}</span>` : ''}${c.lastBuy ? `<span>посл. покупка ${dm(c.lastBuy)}</span>` : c.name && by.has(n) ? '<span>покупок не было — предложите заказ</span>' : ''}${c.landmark ? `<span>📍 ${esc(c.landmark)}</span>` : ''}</div>
-          <div class="acts">${c.phone ? `<a class="btn gray sm" href="tel:${esc(c.phone)}">📞 Позвонить</a>` : ''}<a class="btn gray sm" href="https://yandex.uz/maps/?text=${encodeURIComponent(n + (c.landmark ? ' ' + c.landmark : ''))}" target="_blank" rel="noopener">🧭 Карта</a></div></div>`; });
-      const debtSum = D.clients.reduce((t, n) => t + (by.get(n)?.debt > 0 ? by.get(n).debt : 0), 0);
-      body.innerHTML = `<div class="chips">${Object.keys(R).sort().map(k => `<button type="button" data-rd="${k}" class="${k === routeDay ? 'on' : ''}">${DN[k]}${String(wd0) === k ? ' · сегодня' : ''} (${R[k].clients.length})</button>`).join('')}</div>
-        ${routeDay === String(wd0) && vis?.plan ? `<div class="kpis">${tile('Визиты сегодня в LINKO', `${vis.done || 0} из ${vis.plan}`, 'отмечайте визит у каждого клиента', vis.done >= vis.plan ? 'good' : 'warn')}</div>` : ''}
-        ${panel(`🗺 ${DN[routeDay]}${D.zone ? ' — ' + esc(D.zone) : ''}`, `<div class="cards">${stops.join('')}</div>`, `${D.clients.length} точек · долг на маршруте ${$$(debtSum)}. Порядок — как задал руководитель.`)}`;
-      body.querySelectorAll('[data-rd]').forEach(b => b.onclick = () => { routeDay = b.dataset.rd; draw(); });
-      return;
-    }
     // ---------- Договоры: one-time (special offers, by parts) and long contracts of the agent's clients ----------
     if (tab === 'contracts') {
       const K = S.contracts, ST = { paid: ['✓', 'pos', 'оплачено'], late: ['!', 'neg', 'просрочено'], wait: ['·', 'mut', 'ждём'] };
@@ -852,7 +833,6 @@
       const todo = [
         ...due.map(c => `<li>🤝 <b>${esc(c.name)}</b> обещал${c.promise.date < t0 ? ` <b class="neg">${dm(c.promise.date)} — просрочено</b>` : ' сегодня'}${c.promise.sum ? ` ${$$(c.promise.sum)}` : ''} · долг ${$$(c.debt)}${c.phone ? ` · <a href="tel:${esc(c.phone)}">📞 позвонить</a>` : ''}</li>`),
         (() => { const L = (S.cal || []).filter(x => x.d === t0 && x.st !== 'paid'), s = L.reduce((t, x) => t + x.s, 0); return L.length ? `<li>📅 Сегодня по графику должны заплатить <b>${L.length}</b> клиентов на <b>${$$(s)}</b> — <a href="#" data-go="cal">кто именно</a></li>` : ''; })(),
-        (() => { const wd = new Date(t0 + 'T12:00:00').getDay() || 1, D = S.route?.[wd]; return D ? `<li>🗺 Маршрут на сегодня${D.zone ? ' (' + esc(D.zone) + ')' : ''}: <b>${D.clients.length}</b> точек — <a href="#" data-go="route">открыть</a></li>` : ''; })(),
         cqLeft ? `<li>💰 Очередь сбора: <b>${cqLeft}</b> должников — <a href="#" data-go="collect">открыть и отметить результат</a></li>` : '',
         openT.length ? `<li>✅ Открытых заданий: <b>${openT.length}</b>${openT.some(x => x.overdue) ? ' <b class="neg">есть просроченные</b>' : ''} — <a href="#" data-go="tasks">открыть</a></li>` : '',
         S.disc && !t?.first && !t?.st && !S.disc.skip && !S.disc.free ? `<li>⏰ Первый фотоотчёт в LINKO — до <b>${esc(S.disc.start)}</b>, иначе штраф ${f0(S.disc.rate)} сум за минуту</li>` : '',
