@@ -440,22 +440,79 @@ const INVO = {
     const canShare = !!(navigator.canShare && navigator.share);
     const m = modal(`<h3 style="margin:0 0 8px">📄 Разовый договор</h3>
       <style>${INVO.css()}</style>
-      <div class="bar" style="flex-wrap:wrap;gap:8px;margin-bottom:10px"><label class="mut" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="pvTwo"> 2 экземпляра на листе А4 (если нужно два)</label><span class="spacer"></span><button class="btn" id="pvPr" type="button">🖨 Печать</button><button class="btn gray" id="pvX" type="button">Закрыть</button></div>
+      <div class="bar" style="flex-wrap:wrap;gap:8px;margin-bottom:10px"><label class="mut" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="pvTwo"> 2 экземпляра на листе А4 (если нужно два)</label><label class="mut" style="display:flex;gap:6px;align-items:center" title="При «Печать» картинка договора и условия уходят агенту этого клиента. Уже отправленный без изменений — не повторяется."><input type="checkbox" id="pvTg" ${INVO.cfg().form.tgAgent !== false ? 'checked' : ''}> 📨 При печати — агенту в Telegram</label><span class="spacer"></span><button class="btn" id="pvPr" type="button">🖨 Печать</button><button class="btn gray" id="pvX" type="button">Закрыть</button></div>
       <div style="max-height:68vh;overflow:auto">${rows.map((r, i) => `<div style="margin:0 0 14px"><div class="bar" style="flex-wrap:wrap;gap:6px;margin-bottom:6px"><b>№${esc(r.id)} · ${esc(r.client)}</b><span class="spacer"></span>
-        <button class="btn gray sm" data-png="${i}" type="button">🖼 Скачать картинкой</button>${canShare ? `<button class="btn gray sm" data-share="${i}" type="button">📤 Отправить (Telegram…)</button>` : ''}<button class="btn gray sm" data-copy="${i}" type="button">📋 Копировать картинку</button></div>
+        <button class="btn gray sm" data-png="${i}" type="button">🖼 Скачать картинкой</button>${canShare ? `<button class="btn gray sm" data-share="${i}" type="button">📤 Отправить (Telegram…)</button>` : ''}<button class="btn gray sm" data-copy="${i}" type="button">📋 Копировать картинку</button><button class="btn gray sm" data-agent="${i}" type="button">📨 Агенту</button></div>
+        <div class="mut" data-tgst="${i}" style="margin:0 0 6px;font-size:12.5px">${INVO.sentLine(r)}</div>
         ${(() => { const t = Math.round(INVO.planOf(r).reduce((a, p) => a + p.s, 0) * 100) / 100; return Math.abs(t - r.s) > 0.01 ? `<div class="neg" style="margin:0 0 6px;font-size:13px">⚠ График оплаты в сумме ${INVO.money2(t)}, а к оплате ${INVO.money2(r.s)} — откройте «Срок / условия» и пересчитайте график.</div>` : ''; })()}
         <div style="display:inline-block;max-width:100%;overflow:auto;border:1px solid var(--line-2,#ccc)">${INVO.doc(r)}</div></div>`).join('')}</div>
       <p class="mut" style="font-size:12px;margin:6px 0 0">Договор занимает половину листа А4: распечатайте и поставьте подписи. Картинку можно сразу отправить в Telegram.</p>`);
     m.el.classList.add('wide');
     const docs = [...m.el.querySelectorAll('.cdoc')]; docs.forEach(INVO.fit);
     $('#pvX', m.el).onclick = m.close;
-    $('#pvPr', m.el).onclick = () => INVO.printDocs(docs.map(d => d.outerHTML), $('#pvTwo', m.el).checked);
+    const st = i => { const e = m.el.querySelector(`[data-tgst="${i}"]`); if (e) e.innerHTML = INVO.sentLine(rows[i]); };
+    const send = async (i, force) => {
+      try { const k = await INVO.toAgent(rows[i], docs[i], force); st(i); return k; }
+      catch (e) { const s = m.el.querySelector(`[data-tgst="${i}"]`); if (s) s.innerHTML = `<span class="neg">📨 Не отправлено агенту ${esc(rows[i].agent || '')}: ${esc(e.message || e)}</span>`; return 'err'; }
+    };
+    $('#pvTg', m.el).onchange = e => { INVO.cfg().form.tgAgent = e.target.checked; CRMLocal.touch(); };
+    $('#pvPr', m.el).onclick = async () => {
+      INVO.printDocs(docs.map(d => d.outerHTML), $('#pvTwo', m.el).checked);
+      if (!$('#pvTg', m.el).checked) return;
+      const n = { ok: 0, same: 0, bad: 0 };
+      for (let i = 0; i < rows.length; i++) { const k = await send(i, false); if (k === 'ok') n.ok++; else if (k === 'same') n.same++; else n.bad++; }
+      toast([n.ok ? `📨 Отправлено агентам: ${n.ok}` : '', n.same ? `уже были у агента: ${n.same}` : '', n.bad ? `не отправлено: ${n.bad} (см. под договором)` : ''].filter(Boolean).join(' · ') || 'Агентам ничего не отправлено');
+    };
+    m.el.querySelectorAll('[data-agent]').forEach(b => b.onclick = async () => { const i = +b.dataset.agent; b.disabled = true; const k = await send(i, true); b.disabled = false; if (k === 'ok') toast('Договор отправлен агенту ' + rows[i].agent); else if (k === 'nochat' || k === 'notoken') toast('Не отправлено — см. строку под кнопками'); });
     const blobOf = async i => { try { return await INVO.png(docs[i]); } catch (e) { toast('Не получилось сделать картинку: ' + (e.message || e) + '. Нажмите «Печать» → «Сохранить как PDF»'); return null; } };
     m.el.querySelectorAll('[data-png]').forEach(b => b.onclick = async () => { const i = +b.dataset.png, bl = await blobOf(i); if (!bl) return; const a = document.createElement('a'); a.href = URL.createObjectURL(bl); a.download = INVO.fileName(rows[i]); document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 20000); toast('Картинка сохранена — отправьте её в Telegram'); });
     m.el.querySelectorAll('[data-share]').forEach(b => b.onclick = async () => { const i = +b.dataset.share, bl = await blobOf(i); if (!bl) return; const file = new File([bl], INVO.fileName(rows[i]), { type: 'image/png' }); try { if (navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: 'Разовый договор №' + rows[i].id }); else toast('Это устройство не умеет отправлять файлы — скачайте картинкой'); } catch (e) { if (e.name !== 'AbortError') toast('Не получилось отправить: ' + (e.message || e)); } });
     m.el.querySelectorAll('[data-copy]').forEach(b => b.onclick = async () => { const bl = await blobOf(+b.dataset.copy); if (!bl) return; try { await navigator.clipboard.write([new ClipboardItem({ 'image/png': bl })]); toast('Картинка скопирована — вставьте в Telegram (Ctrl+V)'); } catch { toast('Браузер не дал скопировать — нажмите «Скачать картинкой»'); } });
   },
   print(rows) { INVO.preview(rows); },
+
+  // ---------- the contract to its agent in Telegram: the picture + what was agreed (sum, discount, term, schedule, bonus) ----------
+  // sent on «Печать» (once per version of the contract: a changed one goes again) or by the button «📨 Агенту»
+  hash: s => { let h = 5381; for (let i = 0; i < s.length; i++) h = (h * 33 + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36); },
+  sent: () => (INVO.cfg().tgSent ||= {}),
+  agentChat: r => (CRMLocal.ext().tg || {}).chats?.[r.agent]?.id || null,
+  caption(r) {
+    const x = r.x || {}, pl = INVO.planOf(r), m2 = INVO.money2, s0 = r.s0 ?? r.s, disc = Math.round((x.disc ?? r.disc) * 10) / 10;
+    const term = pl.length === 1 ? `${UI.dateRu(pl[0].d)}${pl[0].d === r.d ? ' (сразу)' : ` (${INVO.days(r.d, pl[0].d)} дн.)`}` : `${pl.length} ${UI.plural(pl.length, 'платёж', 'платежа', 'платежей')}, до ${UI.dateRu(pl.at(-1).d)}`;
+    const bLines = String(x.bonus ?? (r.bonusItems || []).join('\n')).split('\n').map(t => t.trim()).filter(Boolean);
+    const bi = x.bonusInv ? INVO.find(x.bonusInv) || { id: x.bonusInv } : null;
+    const bonus = [bi ? `накладная №${bi.id}${bi.d ? ' от ' + UI.dm(bi.d) : ''} — бесплатно` : '', ...bLines].filter(Boolean);
+    return [`📄 <b>Договор к накладной №${esc(r.id)}</b> от ${UI.dateRu(r.d)}`,
+      `👤 Клиент: <b>${esc(r.client)}</b>`,
+      `💵 К оплате: <b>${m2(r.s)}</b>${Math.abs(s0 - r.s) > 0.005 ? ` (в накладной ${m2(s0)})` : ''}`,
+      `🏷 Скидка: <b>${disc > 0.05 ? String(disc).replace('.', ',') + '%' : 'нет'}</b>${x.cond ? ' · ' + esc(String(x.cond).trim()) : ''}`,
+      `📅 Срок: <b>${term}</b>`,
+      ...(pl.length > 1 ? ['График оплаты:', ...pl.map((p, i) => `${i + 1}) ${UI.dateRu(p.d)} — ${m2(p.s)}`)] : []),
+      ...(bonus.length ? [`🎁 Бонус: ${esc(bonus.join(' · '))}`] : [])].join('\n');
+  },
+  // → 'ok' | 'same' (this very version was already sent) | 'nochat' | 'notoken'; throws a Telegram error
+  async toAgent(r, docEl, force) {
+    const tg = CRMLocal.ext().tg || {}, chat = INVO.agentChat(r);
+    if (!tg.token) return 'notoken'; if (!chat) return 'nochat';
+    const sig = INVO.hash(docEl.outerHTML), was = INVO.sent()[r.id];
+    if (!force && was?.sig === sig) return 'same';
+    const blob = await INVO.png(docEl), cap = INVO.caption(r), fd = new FormData();
+    fd.append('chat_id', chat); fd.append('photo', blob, INVO.fileName(r)); fd.append('parse_mode', 'HTML');
+    fd.append('caption', cap.length <= 1000 ? cap : cap.split('\n').slice(0, 2).join('\n'));
+    let res; try { res = await fetch(`https://api.telegram.org/bot${tg.token}/sendPhoto`, { method: 'POST', body: fd }); } catch { throw new Error('Нет связи с Telegram'); }
+    const j = await res.json().catch(() => ({}));
+    if (!j.ok) throw new Error(res.status === 403 ? `${r.agent} не запускал бота или заблокировал его` : j.description || 'Ошибка Telegram ' + res.status);
+    if (cap.length > 1000) await TG.send(chat, cap);
+    const S = INVO.sent(); S[r.id] = { sig, at: new Date().toISOString(), a: r.agent };
+    const ids = Object.keys(S); if (ids.length > 400) ids.sort((a, b) => String(S[a].at).localeCompare(String(S[b].at))).slice(0, ids.length - 400).forEach(k => delete S[k]);
+    CRMLocal.touch(); return 'ok';
+  },
+  sentLine(r) {
+    const tg = CRMLocal.ext().tg || {}, s = INVO.sent()[r.id];
+    if (!tg.token) return '<span class="neg">📨 Telegram-бот не настроен — раздел «Telegram агентам»</span>';
+    if (!INVO.agentChat(r)) return `<span class="neg">📨 У агента ${esc(r.agent || '—')} не привязан Telegram — раздел «Telegram агентам»</span>`;
+    return s ? `📨 Агенту ${esc(r.agent)}: отправлено ${UI.dm(UI.localDate(Date.parse(s.at)))} в ${new Date(s.at).toTimeString().slice(0, 5)}` : `📨 Агенту ${esc(r.agent)}: ещё не отправлено`;
+  },
 
   // ---------- one invoice as a card: what is in it, the agreed term, the reminders, the contract ----------
   // the row of an invoice as the «Накладные» page has it (from the LINKO order); an order of a client with a contract is built by hand
