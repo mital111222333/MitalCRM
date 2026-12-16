@@ -105,14 +105,21 @@ const GROW = {
   },
 
   // ---------- blocks ----------
-  // one measure over the periods: a column per period, its figure above, the change to the period before below; a click opens that period
+  // the best period of one measure over everything loaded (also outside the chosen range), the running one counts when it is already ahead
+  record: (G, k, m) => G.all.map(x => ({ P: x.P, v: x.S.get(k)?.[m] || 0 })).reduce((a, b) => (b.v > a.v ? b : a), { P: '', v: 0 }),
+  // one measure over the periods: a column per period, its figure above, below — how much of the record period it is; a click opens that period
   time(G, k, m, color, sub) {
-    const v = x => x.S.get(k)?.[m] || 0, max = Math.max(1, ...G.list.map(v));
+    const v = x => x.S.get(k)?.[m] || 0, max = Math.max(1, ...G.list.map(v)), R = GROW.record(G, k, m);
+    const of = x => { // «100%» only for a period as good as the record
+      if (!R.v) return '<span class="mut">—</span>';
+      if (x.P === R.P) return '<span class="delta up">рекорд</span>';
+      const p = v(x) >= R.v ? 100 : Math.min(99, Math.round(Math.max(0, v(x)) / R.v * 100));
+      return `<span class="delta ${x.open ? 'flat' : p >= 80 ? 'up' : p >= 50 ? 'flat' : 'down'}" title="${p}% от рекорда ${GROW.f(m, R.v)} (${GROW.long(R.P)})">${p}%</span>`;
+    };
     return UI.panel(GROW.M[m][0], `<div class="gr-tl" style="--n:${G.list.length};--bar:${color}" tabindex="0" role="group" aria-label="${GROW.M[m][0]} по периодам">${G.list.map(x => {
-      const b = GROW.before(G, x), p = b ? GROW.ch(x, b, k, m) : null;
       return `<button type="button" class="gr-col${x.P === GROW.st.P ? ' on' : ''}${x.open ? ' open' : ''}" data-grp="${x.P}" aria-pressed="${x.P === GROW.st.P}" title="${GROW.long(x.P)}: ${GROW.f(m, v(x))}"><span class="gr-bar"><b>${GROW.whole(m, v(x))}</b><i style="height:${Math.max(1, Math.round(Math.max(0, v(x)) / max * 130))}px"></i></span>
-        <span class="gr-p">${UI.dm(x.P)}<br>${UI.dm(x.end)}</span><span class="gr-d">${x.open ? '<span class="delta flat">идёт</span>' : b ? GROW.delta(p) : '<span class="mut">начало</span>'}</span></button>`;
-    }).join('')}</div>`, { cls: G.list.length > 7 ? 'w12' : 'w6', sub }); // a year does not fit into half of the page
+        <span class="gr-p">${UI.dm(x.P)}<br>${UI.dm(x.end)}</span><span class="gr-d">${of(x)}${x.open ? '<small class="mut">идёт</small>' : ''}</span></button>`;
+    }).join('')}</div>`, { cls: G.list.length > 7 ? 'w12' : 'w6', sub: `${sub}${R.v ? `, под столбиком процент от рекорда: ${GROW.f(m, R.v)} за ${GROW.long(R.P)}` : ''}` }); // a year does not fit into half of the page
   },
   // the opened period next to the two before it, left to right in time
   compare(X, k) {
@@ -229,7 +236,7 @@ const GROW = {
 .gr-tl{display:grid;grid-template-columns:repeat(var(--n),minmax(66px,1fr));gap:4px;overflow-x:auto;padding:2px 2px 6px}
 .gr-col{display:flex;flex-direction:column;align-items:center;gap:6px;padding:8px 2px;border:0;border-radius:12px;background:transparent;color:var(--text);font:inherit;cursor:pointer;min-width:0}.gr-col:hover{background:var(--fill)}.gr-col.on{background:var(--fill)}
 .gr-bar{display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:5px;height:156px;width:100%;border-bottom:1px solid var(--axis,var(--line))}.gr-bar b{font-size:13px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}.gr-bar i{width:min(34px,70%);border-radius:5px 5px 0 0;background:var(--bar);opacity:.5}.gr-col.on .gr-bar i{opacity:1}.gr-col.open .gr-bar i{background:repeating-linear-gradient(135deg,var(--bar) 0 4px,transparent 4px 7px)}
-.gr-p{font-size:12px;line-height:1.3;color:var(--text-2,var(--muted));font-variant-numeric:tabular-nums}.gr-col.on .gr-p{color:var(--text);font-weight:600}.gr-d{font-size:12px;min-height:20px}
+.gr-p{font-size:12px;line-height:1.3;color:var(--text-2,var(--muted));font-variant-numeric:tabular-nums}.gr-col.on .gr-p{color:var(--text);font-weight:600}.gr-d{display:flex;flex-direction:column;align-items:center;gap:2px;font-size:12px;min-height:20px}
 .gr-cmp th,.gr-cmp td{padding:12px 14px!important;font-variant-numeric:tabular-nums}.gr-cmp thead small{display:block;font-weight:400;color:var(--text-2,var(--muted))}.gr-cmp tbody th{text-align:left;font-weight:500;white-space:normal;min-width:120px;position:static}.gr-cmp td{font-size:15px}.gr-cmp .now{background:var(--fill)}.gr-cmp td.now{font-weight:700;font-size:17px}
 .gr-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr));gap:14px;margin:0 0 18px}
 .gr-card{display:flex;flex-direction:column;gap:14px;padding:16px;border:1px solid var(--line);border-radius:18px;background:var(--card);color:var(--text);text-decoration:none}.gr-card:hover{border-color:var(--line-2)}
