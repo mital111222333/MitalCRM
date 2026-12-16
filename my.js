@@ -1,6 +1,5 @@
-// «Мой день» (Сегодня → Мой день; it also carries the former «Отчёт дня»: period KPIs, signals, agents' plan/fact table) and «Очередь сбора» (Деньги → Дебиторка → Очередь сбора).
-// Мой день: the one morning screen — who promised to pay today, who broke a promise, who to push today, which agent is behind
-// the pace, what is running out. Everything comes from data the CRM already has (REP.load, REMIND.lists, INST.state).
+// «Очередь сбора» (Деньги → Дебиторка). Its data (MY.data) also feeds the agents' cabinets, the day plan and the blue panel of «Пульс».
+// The page «Мой день» that lived here was merged into «Пульс» on 16.12.2026 (pulse.js).
 // Очередь сбора: per agent, the debtors in the order they should be pushed today. Priority = overdue money first (61+ days ×3,
 // 31–60 ×2, in term ×0.3 when the auto-loader counts baskets; otherwise debt × days without payment), a broken promise ×1.5.
 // The result of every contact is written down in one tap: ext.collect = { [client]: [{ at, d, r, s?, pd?, note? }] }
@@ -108,66 +107,9 @@ const MY = {
 .cq.done{opacity:.55}.cq-n{font-weight:700;color:var(--muted);text-align:center;padding-top:2px}.cq-m{min-width:0}
 .cq-t{display:flex;justify-content:space-between;gap:10px;align-items:baseline}.cq-t a{color:var(--text);text-decoration:none;min-width:0;overflow:hidden;text-overflow:ellipsis}.cq-d{white-space:nowrap;font-size:16px}
 .cq-s{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:6px 0 8px}.cq-b{display:flex;gap:6px;flex-wrap:wrap}
-.cq-b .btn.on,.cq-b .btn.on:hover{background:var(--tint,#0a84ff)!important;color:#fff!important}
-.my-ag{display:grid;grid-template-columns:1fr auto;gap:4px 12px;padding:11px 0;border-bottom:1px solid var(--line);align-items:center}.my-ag:last-child{border-bottom:0}
-.my-ag .lbbar{grid-column:1/-1;margin:2px 0}.my-ag small{grid-column:1/-1}
-.my-li{display:flex;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid var(--line);align-items:baseline}.my-li:last-child{border-bottom:0}.my-li a{color:var(--text);text-decoration:none}
-.my-li span.mut{font-size:12px}`;
+.cq-b .btn.on,.cq-b .btn.on:hover{background:var(--tint,#0a84ff)!important;color:#fff!important}`;
   document.head.appendChild(css);
 })();
-
-// ---------- Мой день ----------
-EXT_PAGES.my = async el => {
-  el.innerHTML = '<div class="page-head"><div><h2>Мой день</h2><div class="sub">Загружаю…</div></div></div>';
-  const D = await MY.fresh(); if (!el.isConnected) return;
-  if (D.empty) { el.innerHTML = `<div class="page-head"><div><h2>Мой день</h2></div></div>${UI.empty('Данных пока нет', 'Как только придёт выгрузка LINKO «Баланс клиентов», здесь появится план на день: кого дожимать, кто обещал заплатить, кто из агентов отстаёт.', '<a class="btn" href="#/up">Загрузить данные</a>')}`; return; }
-  const { d, rows, L, t0 } = D, m = MY.m, sum = (a, k) => a.reduce((s, x) => s + (x[k] || 0), 0);
-  const agents = d.agents.filter(a => a.agent !== 'Без агента'), pace = agPace(d);
-  const needC = sum(agents, 'need_collect_day'), needS = sum(agents, 'need_sell_day');
-  const over = rows.filter(c => c.over > 0.5), stale = rows.filter(c => c.days >= 30);
-  const todo = rows.filter(c => !c.doneToday).slice(0, 10), doneN = rows.filter(c => c.doneToday).length;
-  const li = (x, right, sub = '') => `<div class="my-li"><span><a href="#" data-client="${esc(x.client || x.name)}"><b>${esc(x.client || x.name)}</b></a> <span class="mut">${esc(x.agent)}${sub}</span></span><b style="white-space:nowrap">${right}</b></div>`;
-  const tone = p => (p === null ? 'none' : p >= 1 ? 'good' : pace === null ? 'ok' : p >= pace * 0.9 ? 'ok' : p >= pace * 0.6 ? 'warn' : 'crit');
-  const COL = { good: '#30d158', ok: '#0a84ff', warn: '#ff9f0a', crit: '#ff453a', none: '#b4b9c0' };
-  const agRow = a => {
-    const ps = a.plan > 0 ? a.sold / a.plan : null, pm = a.pool > 0 ? a.paid / a.pool : null, worst = [tone(ps), tone(pm)].includes('crit') ? 'crit' : [tone(ps), tone(pm)].includes('warn') ? 'warn' : 'ok';
-    const bar = (p, t) => `<div class="lbbar" title="${t}"><i style="width:${p === null ? 0 : Math.min(p, 1) * 100}%;background:${COL[tone(p)]}"></i>${pace !== null && p !== null ? `<b style="left:${Math.min(pace, 1) * 100}%"></b>` : ''}</div>`;
-    return `<div class="my-ag"><a href="#" data-agent="${esc(a.agent)}" style="color:var(--text);text-decoration:none"><b>${esc(a.agent)}</b></a><span class="pill ${worst === 'crit' ? 'crit' : worst === 'warn' ? 'warn' : 'good'}">${worst === 'crit' ? 'сильно отстаёт' : worst === 'warn' ? 'отстаёт' : 'по графику'}</span>
-      <small>🛒 продажи ${ps === null ? 'план не задан' : Math.round(ps * 100) + '%'}${a.need_sell_day > 0 ? ` · сегодня продать <b>${m(a.need_sell_day)}</b>` : ''}</small>${bar(ps, 'Продажи')}
-      <small>💰 сбор ${pm === null ? 'план не задан' : Math.round(pm * 100) + '%'}${a.need_collect_day > 0 ? ` · сегодня собрать <b>${m(a.need_collect_day)}</b>` : ''}</small>${bar(pm, 'Сбор')}</div>`;
-  };
-  let abc = []; try { abc = ABC.calc(d).rows.filter(c => c.down && c.cls !== 'C').sort((a, b) => b.lost - a.lost).slice(0, 5); } catch { /* optional */ }
-  const R = REP.day(d);
-  const low = (d.low?.items || []).filter(i => i.status && i.status !== 'ok').slice(0, 6);
-  el.innerHTML = `<div class="page-head"><div><h2>Мой день</h2><div class="sub">${UI.dateRu(t0)} · данные LINKO на ${UI.dateRu(d.upload.taken_at)}</div></div>
-      <div class="actions no-print">${REP.dayTools}<a class="btn gray" href="#/dayplan">План продаж на день</a><a class="btn" href="#/collect">Очередь сбора</a></div></div>
-    ${REP.hero(d)}
-    <div class="kpis">
-      ${UI.tile('Сегодня собрать', m(needC), { sub: needC > 0 ? 'чтобы закрыть план сбора к концу периода' : 'план сбора закрыт или не задан' })}
-      ${UI.tile('Обещали заплатить сегодня', L.today.length ? m(sum(L.today, 's')) : '—', { sub: L.today.length ? `${L.today.length} ${UI.plural(L.today.length, 'клиент', 'клиента', 'клиентов')}` : 'обещаний на сегодня нет', tone: L.today.length ? 'good' : '' })}
-      ${UI.tile('Сорвали обещание', L.late.length ? m(sum(L.late, 's')) : '—', { sub: L.late.length ? `${L.late.length} ${UI.plural(L.late.length, 'клиент', 'клиента', 'клиентов')} за 7 дней` : 'все обещания выполнены', tone: L.late.length ? 'bad' : '' })}
-      ${D.hasB ? UI.tile('Просрочено (31+ дней)', m(sum(over, 'over')), { sub: `${over.length} ${UI.plural(over.length, 'клиент', 'клиента', 'клиентов')}`, tone: over.length ? 'warn' : '' })
-        : UI.tile('30+ дней без оплаты', m(sum(stale, 'debt')), { sub: `${stale.length} ${UI.plural(stale.length, 'клиент', 'клиента', 'клиентов')} с долгом`, tone: stale.length ? 'warn' : '' })}
-      ${UI.tile('Сегодня продать', m(needS), { sub: needS > 0 ? 'чтобы закрыть план продаж' : 'план продаж закрыт или не задан' })}
-      ${R.kpis}
-    </div>
-    <div class="grid">
-      ${UI.panel(`Дожать сегодня — топ-${todo.length}`, todo.length ? `<div id="myQ">${todo.map(MY.row).join('')}</div><div class="bar" style="margin:12px 0 0"><span class="mut">Отработано сегодня: ${doneN} из ${rows.length}</span><span class="spacer"></span><a class="btn gray sm" href="#/collect">Вся очередь по агентам →</a></div>` : '<div class="empty">Все должники на сегодня отработаны 👏</div>', { cls: 'w7', sub: 'Сначала просрочка и сорванные обещания. Отметьте результат одним нажатием.' })}
-      <div class="w5" style="display:grid;gap:14px;align-content:start;min-width:0">
-        ${UI.panel('Агенты: кто отстаёт', agents.length ? agents.slice().sort((a, b) => (a.pool > 0 ? a.paid / a.pool : 9) - (b.pool > 0 ? b.paid / b.pool : 9)).map(agRow).join('') : '<div class="empty">Агентов пока нет</div>', { cls: '', sub: pace !== null ? `Белая метка — где нужно быть по графику (${Math.round(pace * 100)}% периода)` : '' })}
-        ${L.today.length ? UI.panel('Обещали заплатить сегодня', L.today.map(x => li(x, m(x.s), x.paid ? ' · ✅ уже платил' : '')).join(''), { cls: '' }) : ''}
-        ${L.late.length ? UI.panel('⚠️ Сорвали обещание', L.late.map(x => li(x, m(x.s), ` · обещал ${UI.dm(x.d)}`)).join(''), { cls: '', sub: 'Позвоните лично — после вашего звонка платят чаще' }) : ''}
-        ${L.tomorrow.length ? UI.panel('Завтра обещали', L.tomorrow.map(x => li(x, m(x.s))).join(''), { cls: '', sub: 'Агент напоминает клиенту сегодня' }) : ''}
-        ${abc.length ? UI.panel('Ключевые клиенты просели', abc.map(c => li(c, '−' + m(c.lost), ` · класс ${c.cls} · обычно ${m(c.avg)} за период`)).join('') + '<div class="bar" style="margin:10px 0 0"><span class="spacer"></span><a class="btn gray sm" href="#/abc">ABC клиентов →</a></div>', { cls: '', sub: 'Покупают заметно меньше обычного — поручите агенту визит' }) : ''}
-        ${low.length ? UI.panel('Склад: заканчивается', low.map(i => `<div class="my-li"><span>${esc(i.name || i.product || '')}${i.warehouse ? ` <span class="mut">${esc(i.warehouse)}</span>` : ''}</span><b class="${i.available <= 0 ? 'neg' : ''}">${i.available <= 0 ? 'нет' : UI.fmt0(i.available)}${i.days_left != null && i.available > 0 ? ` · ${Math.round(i.days_left)} дн.` : ''}</b></div>`).join('') + '<div class="bar" style="margin:10px 0 0"><span class="spacer"></span><a class="btn gray sm" href="#/whlow">Весь список →</a></div>', { cls: '' }) : ''}
-      </div>
-      ${R.signals}
-      ${R.signals.trim() ? R.insights : R.insights.replace("cls: 'w5'", "cls: 'w12'")}
-      ${R.table}
-    </div>`;
-  REP.bindDayTools(el, d);
-  MY.bind(el, rows, () => EXT_PAGES.my(el));
-};
 
 // ---------- Очередь сбора ----------
 EXT_PAGES.collect = async el => {

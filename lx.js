@@ -116,18 +116,14 @@ const LX = {
     // a cancelled order (LINKO status 4) is not a sale: it and its goods are left out of every sum; kept aside in «dead»
     const lines = LX.mapLines(items.filter(i => inCur(i) && !LX.dead(ordById.get(i.order_id)?.status)), ordById);
     const payCur = LX.curOf(pays) || cur;
-    // a payment counts when it is in the main currency (any dollar spelling counts as dollars, e.g. a card payment in "USD karta"),
-    // is not a return and is positive; everything else is kept with the reason so the page can show what was left out
-    const sameCur = c => !c || c === payCur || (LX.sym(c) === '$' && LX.sym(payCur) === '$');
-    const why = p => !sameCur(p['currency.name']) ? 'другая валюта: ' + p['currency.name'] : p.order_return || /return|возврат/i.test(String(p.type)) ? 'возврат' : !(LX.n(p.amount) > 0) ? 'сумма ' + (p.amount ?? 'пусто') : '';
-    const skipped = pays.filter(p => why(p)).map(p => ({ date: LX.day(p.created_date || p.accepted_time), time: String(p.created_date || p.accepted_time || '').slice(11, 16), ts: Date.parse(p.created_date || p.accepted_time) || 0, amount: LX.n(p.amount), real: LX.n(p.real_amount), cur: p['currency.name'] || '', type: p.type, ptype: p.payment_type, client: p['client.name'] || '', by: LX.person(p, 'user'), why: why(p) }));
-    const payments = pays.filter(p => !why(p))
-      .map(p => ({ date: LX.day(p.created_date || p.accepted_time), time: String(p.created_date || p.accepted_time || '').slice(11, 16), ts: Date.parse(p.created_date || p.accepted_time) || 0, amount: LX.n(p.amount), type: p.type, ptype: p.payment_type, cur: p['currency.name'] || '', client: p['client.name'] || '', agent: p['client.name'] ? LX.clientAgent(p['client.name'], LX.person(p, 'user')) : LX.agentName(LX.person(p, 'user')) || 'Без агента', by: LX.person(p, 'user'), courier: LX.person(p, 'delivery_man') }));
+    const { payments, skipped } = LX.mapPays(pays, payCur);
     // Card / bank payments: LINKO keeps them out of the transactions list, but the client balance (its «Оплачено») counts them.
     // Between two balance snapshots, per client: growth of «Оплачено» − transactions created in that same time window = paid by card / bank.
     // The window is the snapshots' own times, so a payment entered in the evening after the last snapshot is not taken for a card payment the next day.
     const ups = (CRMLocal.engine.getState().ag.uploads || []).slice().sort((a, b) => (a.taken_at < b.taken_at ? -1 : a.taken_at > b.taken_at ? 1 : a.id - b.id));
-    const at = u => Date.parse(u.snap_at || u.uploaded_at || (u.taken_at + 'T23:59:59')) || 0;
+    // A balance «16.11–15.12» never holds payments of the 16th, even when it was taken again on the 16th: its time is at most the end of its
+    // last day. (16.12: the final balance retaken with every load moved the window past the day's payments and they were counted twice, +$373.)
+    const at = u => { const day = Date.parse((u.period_to || u.taken_at) + 'T23:59:59.999') || 0, t = Date.parse(u.snap_at || u.uploaded_at || ''); return t ? Math.min(t, day || t) : day; };
     const firstTx = payments.map(p => p.date).sort()[0] || '';
     const byClient = new Map(); for (const p of payments) { if (!byClient.has(p.client)) byClient.set(p.client, []); byClient.get(p.client).push(p); }
     for (const u of ups) {
@@ -161,9 +157,21 @@ const LX = {
       if (drop.size) for (let i = payments.length - 1; i >= 0; i--) if (drop.has(payments[i])) payments.splice(i, 1);
     }
     const ordsAll = LX.mapOrds(orders.filter(inCur)), ords = ordsAll.filter(o => !LX.dead(o.status)), dead = ordsAll.filter(o => LX.dead(o.status));
-    const returns = rets.filter(r => (!r['currency.name'] || r['currency.name'] === (LX.curOf(rets) || cur)) && !/cancel|reject|отмен|отклон/i.test(String(r.status ?? ''))).map(r => ({ date: LX.day(r.created_date), status: r.status, sum: LX.n(r.total_price), client: r['client.name'] || '', agent: r['client.name'] ? LX.clientAgent(r['client.name'], LX.person(r, 'responsible_agent')) : LX.agentName(LX.person(r, 'responsible_agent')) || 'Без агента', reason: [r.reason, r.comment].filter(Boolean).join(' · ') }));
+    const returns = LX.mapRets(rets, cur);
     return (LX.cache = { cur, payCur, lines, payments, skipped, ords, dead, returns });
   },
+  // LINKO payment rows → the rows the pages use
+  mapPays(pays, payCur) {
+    // a payment counts when it is in the main currency (any dollar spelling counts as dollars, e.g. a card payment in "USD karta"),
+    // is not a return and is positive; everything else is kept with the reason so the page can show what was left out
+    const sameCur = c => !c || c === payCur || (LX.sym(c) === '$' && LX.sym(payCur) === '$');
+    const why = p => !sameCur(p['currency.name']) ? 'другая валюта: ' + p['currency.name'] : p.order_return || /return|возврат/i.test(String(p.type)) ? 'возврат' : !(LX.n(p.amount) > 0) ? 'сумма ' + (p.amount ?? 'пусто') : '';
+    const skipped = pays.filter(p => why(p)).map(p => ({ date: LX.day(p.created_date || p.accepted_time), time: String(p.created_date || p.accepted_time || '').slice(11, 16), ts: Date.parse(p.created_date || p.accepted_time) || 0, amount: LX.n(p.amount), real: LX.n(p.real_amount), cur: p['currency.name'] || '', type: p.type, ptype: p.payment_type, client: p['client.name'] || '', by: LX.person(p, 'user'), why: why(p) }));
+    const payments = pays.filter(p => !why(p))
+      .map(p => ({ date: LX.day(p.created_date || p.accepted_time), time: String(p.created_date || p.accepted_time || '').slice(11, 16), ts: Date.parse(p.created_date || p.accepted_time) || 0, amount: LX.n(p.amount), type: p.type, ptype: p.payment_type, cur: p['currency.name'] || '', client: p['client.name'] || '', agent: p['client.name'] ? LX.clientAgent(p['client.name'], LX.person(p, 'user')) : LX.agentName(LX.person(p, 'user')) || 'Без агента', by: LX.person(p, 'user'), courier: LX.person(p, 'delivery_man') }));
+    return { payments, skipped };
+  },
+  mapRets(rets, cur) { return rets.filter(r => (!r['currency.name'] || r['currency.name'] === (LX.curOf(rets) || cur)) && !/cancel|reject|отмен|отклон/i.test(String(r.status ?? ''))).map(r => ({ date: LX.day(r.created_date), status: r.status, sum: LX.n(r.total_price), client: r['client.name'] || '', agent: r['client.name'] ? LX.clientAgent(r['client.name'], LX.person(r, 'responsible_agent')) : LX.agentName(LX.person(r, 'responsible_agent')) || 'Без агента', reason: [r.reason, r.comment].filter(Boolean).join(' · ') })); },
   // LINKO order rows / order product rows → the rows the pages use
   // the order's sum unrounded: total_price comes rounded to cents, fact_price (= sum − returns) is exact — 56 roundings drifted «Продано» by a cent
   mapOrds(orders) { return orders.map(o => ({ id: o.id, date: LX.day(o.created_date), time: String(o.created_date || '').slice(11, 16), status: o.status, ptype: o.payment_type, sum: o.fact_price != null && o.fact_price !== '' ? LX.n(o.fact_price) + LX.n(o.total_return_price) : LX.n(o.total_price), fact: LX.n(o.fact_price), ret: LX.n(o.total_return_price), paid: !!o.is_paid, deliver: LX.day(o.date_delivery), client: o['client.name'] || '', address: o['market.address'] || '', agent: o['client.name'] ? LX.clientAgent(o['client.name'], LX.person(o, 'user')) : LX.agentName(LX.person(o, 'user')) || 'Без агента' })); },
@@ -176,14 +184,17 @@ const LX = {
   },
   // orders of any period before the loaded plan period, straight from LINKO (needs the LINKO key on the device); memory only
   ordX: null,
-  async fetchOrds(from, to) {
+  async rowsOf(ids, from, to) {
     await LX.load();
-    const job = id => LX.jobs.find(j => j.id === id), all = async path => {
+    const all = async path => {
       let out = [], next = path, n = 0;
       while (next && n++ < 400) { const j = await LIVE.api(next); if (Array.isArray(j)) { out = out.concat(j); next = null; } else { out = out.concat(j?.results || []); next = j?.next || null; } }
       return out;
     };
-    const [o, i] = await Promise.all(['orders', 'items'].map(id => all(LX.fill(job(id).path, from, to)).then(r => r.map(x => LX.pick(x, job(id).pick)))));
+    return Promise.all(ids.map(id => { const job = LX.jobs.find(j => j.id === id); return all(LX.fill(job.path, from, to)).then(r => r.map(x => LX.pick(x, job.pick))); }));
+  },
+  async fetchOrds(from, to) {
+    const [o, i] = await LX.rowsOf(['orders', 'items'], from, to);
     const cur = LX.model().cur, inCur = r => !r['currency.name'] || r['currency.name'] === cur;
     const O = o.filter(x => inCur(x) && !LX.dead(x.status)), byId = new Map(O.map(x => [x.id, x]));
     return { ords: LX.mapOrds(O), lines: LX.mapLines(i.filter(x => inCur(x) && byId.has(x.order_id)), byId) };
@@ -192,7 +203,7 @@ const LX = {
   sumBy(rows, key, val = r => r.sum) { const m = new Map(); for (const r of rows) { const k = typeof key === 'function' ? key(r) : r[key]; m.set(k, (m.get(k) || 0) + val(r)); } return [...m.entries()].sort((a, b) => b[1] - a[1]); },
 
   // ---------- page frame ----------
-  TABS: [['lxbrand', 'Бренды и товары'], ['lxcross', 'Кому что предложить'], ['lxpay', 'Оплаты по дням'], ['lxday', 'Заказы по дням'], ['lxage', 'Просрочка долга'], ['lxprof', 'Прибыль']],
+  TABS: [['lxbrand', 'Бренды и товары'], ['lxcross', 'Кому что предложить'], ['lxday', 'Заказы по дням'], ['lxage', 'Просрочка долга'], ['lxprof', 'Прибыль']],
   agent: '',
   async shell(el, tab, tools = '') {
     await CRMLocal.ready; await LX.load();
@@ -257,89 +268,7 @@ EXT_PAGES.lxcross = async el => {
 };
 LX.debtOf = name => { try { const S = CRMLocal.engine.getState(), u = S.ag.uploads.slice().sort((a, b) => (a.taken_at < b.taken_at ? 1 : a.taken_at > b.taken_at ? -1 : b.id - a.id))[0]; const r = u?.rows.find(x => x.client === name); return r && r.b1 < 0 ? -r.b1 : 0; } catch { return 0; } };
 
-// ---------- Оплаты по дням ----------
-EXT_PAGES.lxpay = async el => {
-  const body = await LX.shell(el, 'lxpay', '<button class="btn gray" id="lxCsv">⬇ Excel</button>'); if (!body) return;
-  const M = LX.model(), f = UI.fmt0, $$ = v => LX.money(v, M.payCur), t0 = UI.localDate(Date.now()), y0 = UI.localDate(Date.now() - 864e5);
-  const P = M.payments.filter(p => !LX.agent || p.agent === LX.agent);
-  const sumD = d => P.filter(p => p.date === d).reduce((a, p) => a + p.amount, 0), wk = UI.localDate(Date.now() - 6 * 864e5);
-  const days = [...new Set(P.map(p => p.date))].sort(), agents = LX.agentsOf(P);
-  const byDay = days.map(d => ({ d, total: sumD(d), ag: new Map(LX.sumBy(P.filter(p => p.date === d), 'agent', p => p.amount)) }));
-  const today = P.filter(p => p.date === t0).sort((a, b) => b.time.localeCompare(a.time));
-  body.innerHTML = `<div class="bar">${LX.agentSel(LX.agentsOf(M.payments))}</div>
-    <div class="kpis">${UI.tile('Сегодня', $$(sumD(t0)), { sub: `${today.length} оплат · данные на ${LX.payAt() ? new Date(LX.payAt()).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : '—'}`, hero: true })}${UI.tile('Вчера', $$(sumD(y0)))}${UI.tile('За 7 дней', $$(P.filter(p => p.date >= wk).reduce((a, p) => a + p.amount, 0)))}${UI.tile('За период', $$(P.reduce((a, p) => a + p.amount, 0)), { sub: `${P.length} оплат` })}</div>
-    <div class="grid">
-    ${UI.panel('Кто сколько собрал', '<div id="dpBox"></div>', { cls: 'w12', sub: 'Выберите день · нажмите на агента, чтобы оставить только его клиентов · поиск по клиенту', tools: '<button class="twin" id="dpCsv" type="button">⬇ Excel за день</button>' })}
-    ${UI.panel('Собрано по дням', days.length > 1 ? CH.columns(byDay.slice(-31).map(x => ({ label: UI.dm(x.d), values: [x.total] })), [{ name: 'Оплаты', color: 'var(--c3)' }], { fmt: f, height: 230 }) : '<p class="mut">Мало дней для графика.</p>', { cls: 'w12' })}
-    ${UI.panel('По способу оплаты', CH.hbars(LX.sumBy(P, p => LX.pt(p.ptype), p => p.amount).map(([label, value]) => ({ label, value })), { unit: LX.u(M.payCur), fmt: f, share: true }), { cls: 'w6' })}
-    ${UI.panel('По агентам за период', CH.hbars(LX.sumBy(P, 'agent', p => p.amount).map(([label, value]) => ({ label, value })), { unit: LX.u(M.payCur), fmt: f }), { cls: 'w6' })}
-    ${(() => { const sk = M.skipped.filter(p => p.date === t0 && (!LX.agent || LX.agentName(p.by) === LX.agent || !p.by)); return sk.length ? UI.panel(`⚠ Не вошли в сумму сегодня (${sk.length})`, LX.table(['Время', 'Клиент', 'Тип', 'Способ', 'Валюта', '#Сумма', 'Почему'], sk.map(p => `<tr><td>${esc(p.time)}</td><td>${LX.cl(p.client)}</td><td>${esc(p.type)}</td><td>${esc(LX.pt(p.ptype))}</td><td>${esc(p.cur)}</td><td class="n">${f(p.amount)}</td><td>${esc(p.why)}</td></tr>`)), { cls: 'w12', sub: 'Эти операции LINKO есть, но в «Сегодня» не посчитаны. Если какая-то должна считаться — пришлите скриншот этого блока' }) : ''; })()}
-    ${UI.panel('Таблица: дни × агенты', LX.table(['День', ...agents.map(a => '#' + a), '#Всего'], byDay.slice().reverse().map(x => `<tr><td>${UI.dateRu(x.d)}</td>${agents.map(a => `<td class="n">${x.ag.get(a) ? f(x.ag.get(a)) : '<span class="mut">—</span>'}</td>`).join('')}<td class="n"><b>${f(x.total)}</b></td></tr>`), { max: '420px' }), { cls: 'w12' })}
-    </div>`;
-  LX.bindAgent(body);
-  LX.payDay(body, P, M, days);
-  $('#lxCsv', el).onclick = () => UI.csv('оплаты-' + t0, [['Дата', 'Время', 'Клиент', 'Агент', 'Способ', 'Сумма'], ...P.map(p => [p.date, p.time, p.client, p.agent, LX.pt(p.ptype), p.amount])]);
-};
-// «Кто сколько собрал» за выбранный день: карточки агентов сверху, ниже — клиенты каждого агента (сумма за день, сколько раз платил, во сколько, каким способом, сколько долга осталось).
-// Состояние (день, вид, поиск, выбранный агент, свёрнутые группы) живёт в LX.payUI, поэтому автообновление страницы его не сбрасывает.
-LX.payUI = { day: '', view: 'ag', q: '', ag: '', shut: {} };
-LX.payDay = (body, P, M, days) => {
-  const box = $('#dpBox', body); if (!box) return;
-  const U = LX.payUI, f = UI.fmt0, $$ = v => LX.money(v, M.payCur), t0 = UI.localDate(Date.now()), y0 = UI.localDate(Date.now() - 864e5);
-  const tm = p => (p.time ? esc(p.time) : p.bal ? 'по балансу' : '—');
-  // остаток долга по последнему загруженному балансу — одна выборка на весь список
-  const debt = (() => { try { const S = CRMLocal.engine.getState(), u = S.ag.uploads.slice().sort((a, b) => (a.taken_at < b.taken_at ? 1 : a.taken_at > b.taken_at ? -1 : b.id - a.id))[0], m = new Map(); for (const r of u?.rows || []) if (r.b1 < 0) m.set(r.client, -r.b1); return m; } catch { return new Map(); } })();
-  const debtTd = n => { const d = debt.get(n); return `<td class="n">${d ? f(d) : '<span class="pos">0</span>'}</td>`; };
-  const ways = pays => [...new Set(pays.map(p => LX.pt(p.ptype)))].map(w => `<span class="chip">${esc(w)}</span>`).join(' ');
-  const bind = () => {
-    box.querySelectorAll('[data-dday]').forEach(b => b.onclick = () => { U.day = b.dataset.dday === t0 ? '' : b.dataset.dday; draw(); });
-    const sd = $('#dpDay', box); if (sd) sd.onchange = () => { if (sd.value) { U.day = sd.value; draw(); } };
-    box.querySelectorAll('[data-dview]').forEach(b => b.onclick = () => { U.view = b.dataset.dview; draw(); });
-    box.querySelectorAll('[data-dag]').forEach(b => b.onclick = () => { U.ag = U.ag === b.dataset.dag ? '' : b.dataset.dag; draw(); });
-    box.querySelectorAll('details[data-dg]').forEach(d => d.ontoggle = () => { U.shut[d.dataset.dg] = !d.open; });
-    const qi = $('#dpQ', box); if (qi) { let t; qi.oninput = () => { clearTimeout(t); t = setTimeout(() => { U.q = qi.value; const pos = qi.selectionStart; draw(); const n = $('#dpQ', box); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch {} } }, 200); }; }
-  };
-  const draw = () => {
-    const day = U.day && days.includes(U.day) ? U.day : t0;
-    const D = P.filter(p => p.date === day), total = D.reduce((a, p) => a + p.amount, 0);
-    const byAg = LX.sumBy(D, 'agent', p => p.amount);
-    if (U.ag && !byAg.some(([a]) => a === U.ag)) U.ag = '';
-    const q = U.q.trim().toLowerCase();
-    const rows = D.filter(p => (!U.ag || p.agent === U.ag) && (!q || String(p.client).toLowerCase().includes(q)));
-    // клиент внутри агента: все его оплаты за день вместе
-    const cm = new Map();
-    for (const p of rows) { const k = p.agent + '\u0001' + p.client, c = cm.get(k) || cm.set(k, { client: p.client, agent: p.agent, sum: 0, pays: [] }).get(k); c.sum += p.amount; c.pays.push(p); }
-    const C = [...cm.values()].sort((a, b) => b.sum - a.sum);
-    for (const c of C) c.pays.sort((a, b) => (a.time || '').localeCompare(b.time || ''));
-    const shown = rows.reduce((a, p) => a + p.amount, 0), nCl = new Set(C.map(c => c.client)).size;
-    const label = day === t0 ? 'Сегодня' : day === y0 ? 'Вчера' : UI.dateRu(day);
-    const other = days.filter(d => d !== t0 && d !== y0).reverse();
-    const dayTot = d => P.filter(p => p.date === d).reduce((a, p) => a + p.amount, 0);
-    const payList = c => `<small class="mut">${c.pays.length > 1 ? c.pays.map(p => `${tm(p)} · ${f(p.amount)}`).join('<br>') : tm(c.pays[0])}</small>`;
-    const head = `<div class="dp-bar">
-        <div class="dp-seg" role="group" aria-label="День">
-          <button type="button" data-dday="${t0}" class="${day === t0 ? 'on' : ''}">Сегодня</button>${days.includes(y0) ? `<button type="button" data-dday="${y0}" class="${day === y0 ? 'on' : ''}">Вчера</button>` : ''}${other.length ? `<select id="dpDay" aria-label="Другой день" class="${other.includes(day) ? 'on' : ''}"><option value="">Другой день…</option>${other.map(d => `<option value="${d}" ${d === day ? 'selected' : ''}>${UI.dateRu(d)} — ${f(dayTot(d))}</option>`).join('')}</select>` : ''}
-        </div>
-        <div class="dp-seg" role="group" aria-label="Вид">${[['ag', 'По агентам'], ['cl', 'Все клиенты'], ['tm', 'По времени']].map(([v, n]) => `<button type="button" data-dview="${v}" class="${U.view === v ? 'on' : ''}">${n}</button>`).join('')}</div>
-        <input id="dpQ" type="search" placeholder="🔍 Найти клиента" value="${esc(U.q)}" aria-label="Найти клиента">
-      </div>`;
-    if (!D.length) { box.innerHTML = head + `<p class="mut" style="margin:14px 0">${label}: оплат ещё нет.</p>`; bind(); return; }
-    const cards = `<div class="dp-ags">
-        <button type="button" class="dp-ag${U.ag ? '' : ' on'}" data-dag=""><span class="dp-n">Все агенты</span><b>${$$(total)}</b><small>${new Set(D.map(p => p.client)).size} клиентов · ${D.length} оплат</small></button>
-        ${byAg.map(([a, s]) => { const R = D.filter(p => p.agent === a); return `<button type="button" class="dp-ag${U.ag === a ? ' on' : ''}" data-dag="${esc(a)}"><span class="dp-n">${esc(a)}</span><b>${$$(s)}</b><small>${new Set(R.map(p => p.client)).size} клиентов · ${R.length} оплат · ${total > 0 ? Math.round(s / total * 100) : 0}%</small><i style="width:${total > 0 ? Math.max(3, Math.round(s / total * 100)) : 0}%"></i></button>`; }).join('')}
-      </div>`;
-    const sumLine = `<p class="dp-tot"><b>${label}${U.ag ? ' · ' + esc(U.ag) : ''}${q ? ' · поиск «' + esc(U.q) + '»' : ''}:</b> собрано <b class="pos">${$$(shown)}</b> · ${nCl} клиентов · ${rows.length} оплат</p>`;
-    let list;
-    if (!rows.length) list = '<p class="mut">Ничего не найдено.</p>';
-    else if (U.view === 'cl') list = LX.table(['Клиент', '#Собрано', 'Агент', 'Когда платил', 'Способ', '#Долг остался'], C.map(c => `<tr><td>${LX.cl(c.client)}</td><td class="n"><b class="pos">${f(c.sum)}</b></td><td>${esc(c.agent)}</td><td>${payList(c)}</td><td>${ways(c.pays)}</td>${debtTd(c.client)}</tr>`), { max: '620px' });
-    else if (U.view === 'tm') list = LX.table(['Время', 'Клиент', 'Агент', 'Способ', 'Тип', '#Сумма', 'Принял'], rows.slice().sort((a, b) => (b.time || '').localeCompare(a.time || '')).map(p => `<tr><td>${tm(p)}</td><td>${LX.cl(p.client)}</td><td>${esc(p.agent)}</td><td>${esc(LX.pt(p.ptype))}</td><td class="mut">${esc(p.type ?? '')}${p.cur && p.cur !== M.payCur ? ' · ' + esc(p.cur) : ''}</td><td class="n"><b class="pos">${f(p.amount)}</b></td><td>${esc(p.courier || p.by)}</td></tr>`), { max: '620px' });
-    else list = LX.sumBy(rows, 'agent', p => p.amount).map(([a, s]) => { const G = C.filter(c => c.agent === a); return `<details class="dp-g" data-dg="${esc(a)}" ${U.shut[a] ? '' : 'open'}><summary><span class="dp-n">${esc(a)}</span><span class="mut">${G.length} клиентов · ${G.reduce((x, c) => x + c.pays.length, 0)} оплат</span><b class="pos">${$$(s)}</b></summary>${LX.table(['Клиент', '#Собрано', 'Когда платил', 'Способ', '#Долг остался'], G.map(c => `<tr><td>${LX.cl(c.client)}${c.pays.length > 1 ? ` <span class="pill info">${c.pays.length} раза</span>` : ''}</td><td class="n"><b class="pos">${f(c.sum)}</b></td><td>${payList(c)}</td><td>${ways(c.pays)}</td>${debtTd(c.client)}</tr>`)).replace('<table>', '<table class="noxg">')}</details>`; }).join('');
-    box.innerHTML = head + cards + sumLine + list + (D.some(p => p.bal) ? '<p class="mut" style="margin-top:8px"><small>«По балансу» — оплаты картой или перечислением: в «Сборе денег» LINKO их нет, CRM видит их по росту оплат в балансе клиента. Если это окажется наличная оплата, через полчаса она придёт из LINKO обычной строкой и заменит эту.</small></p>' : '');
-    bind();
-    const csv = $('#dpCsv', body); if (csv) csv.onclick = () => UI.csv('собрано-' + day + (U.ag ? '-' + U.ag : ''), [['Дата', 'Агент', 'Клиент', 'Оплат', 'Время', 'Способ', 'Собрано', 'Долг остался'], ...C.map(c => [day, c.agent, c.client, c.pays.length, c.pays.map(p => p.time || '').join(' '), [...new Set(c.pays.map(p => LX.pt(p.ptype)))].join(', '), UI.c2(c.sum), UI.c2(debt.get(c.client) || 0)])]);
-  };
-  draw();
-};
+// «Оплаты по дням» moved into «Пульс» on 16.12.2026 (pulse.js, the board «Кто сколько собрал и продал»)
 
 // ---------- Заказы по дням: who ordered what today ----------
 LX.qnorm = s => String(s || '').toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim();

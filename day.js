@@ -1,4 +1,4 @@
-// План агентов на день (Сегодня → Мой день → План агентов): for every agent — how much to sell and collect TODAY to close the period
+// План агентов на день (Сегодня → Отчёт и план → План продаж на день): for every agent — how much to sell and collect TODAY to close the period
 // plan, what he did today, how many debtors of his queue he worked. In the morning every agent gets his plan in Telegram, in the
 // evening — the result of the day; the supervisor gets one summary for the team.
 // Sent automatically by the Google auto-loader (autolinko.gs dayPlan_) even when the CRM is closed: the CRM saves dayplan.json to the

@@ -33,7 +33,7 @@ const PAGE_PERM = { country: 'team', audit: 'team', wh: 'stock', whstock: 'stock
 const DEMO_ROUTES = [];
 const canOpen = r => (!DEMO_ROUTES.includes(r) || me?.demo !== false) && (!PAGE_PERM[r] || can(PAGE_PERM[r] + '.view'));
 // РОП runs the whole country: he starts on its overview; everyone else on «Поле» (his agents in the field now), else his own day
-const landing = () => (me?.crmRole === 'rop' ? ['country'] : []).concat(['field', 'my', 'rday', 'agents', 'wh']).find(canOpen);
+const landing = () => (me?.crmRole === 'rop' ? ['country'] : []).concat(['field', 'agents', 'wh']).find(canOpen);
 // pages that read only the shared database (not the CRM data of this browser): open even when this device holds another account's data
 const GATE_FREE = ['country', 'audit', 'users', 'field', 'reports', 'daily', 'review'];
 
@@ -99,9 +99,8 @@ function render() {
     leaders: '<path d="M8 21h8m-4-4v4m-6-17h12v5a6 6 0 0 1-12 0zM6 6H3a3 3 0 0 0 3 4m12-4h3a3 3 0 0 1-3 4"/>',
     amap: '<path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2zm0 0v14m6-12v14"/>',
     more: '<path d="M4 7h16M4 12h16M4 17h16"/>',
-    my: '<path d="M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"/>',
+    field: '<path d="M3 12h4l2-6 4 12 2-6h6"/>',
     collect: '<path d="M12 3v18M16.5 7.5C16.5 5.6 14.5 5 12 5S7.5 5.8 7.5 8s2 3 4.5 3.5 4.5 1.3 4.5 3.5-2 3-4.5 3-4.5-.6-4.5-2.5"/>',
-    lxpay: '<path d="M3 7h18v10H3zM3 11h18M7 15h3"/>',
     lxday: '<path d="M6 6h15l-2 8H7zM6 6 5 3H2M9 20a1 1 0 1 0 0-.1M18 20a1 1 0 1 0 0-.1"/>',
     agents: '<path d="M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm-7 10a7 7 0 0 1 14 0m1-10a3 3 0 1 0 0-6m2 16h3a6 6 0 0 0-4-5.6"/>',
   };
@@ -110,7 +109,7 @@ function render() {
     <div class="shell"><nav class="top"><button class="burger" id="burger" aria-label="Меню" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true">${ICON.more}</svg></button><a class="logo" href="#/${landing() || 'home'}">mital</a><span class="crumb" id="crumb"></span><span class="spacer"></span>
     ${me.branch ? `<span class="branchlock" title="Ваш доступ ограничен этим филиалом">Филиал: ${esc(me.branch)}</span>` : '<select id="branch" class="branch" title="Филиал" aria-label="Филиал"><option value="">Все филиалы</option></select>'}
         <span class="user" id="me" title="Профиль и смена пароля">${esc(me.name)}<span class="role"> · ${esc(me.role)}</span></span><span class="user" id="out">Выйти</span></nav><div class="hubwrap"><nav class="tabs no-print" id="hubtabs" aria-label="Вкладки раздела" hidden></nav></div><main id="page"></main></div>
-    <nav class="tabbar" aria-label="Быстрые разделы">${tab('my', 'Мой день')}${tab('lxday', 'Заказы')}${tab('lxpay', 'Оплаты')}${tab('leaders', 'Лидеры')}<a href="#" id="tbMore"><svg viewBox="0 0 24 24" aria-hidden="true">${ICON.more}</svg><span>Ещё</span></a></nav>
+    <nav class="tabbar" aria-label="Быстрые разделы">${tab('field', 'Пульс')}${tab('lxday', 'Заказы')}${tab('collect', 'Долги')}${tab('leaders', 'Лидеры')}<a href="#" id="tbMore"><svg viewBox="0 0 24 24" aria-hidden="true">${ICON.more}</svg><span>Ещё</span></a></nav>
     <div class="scrim" id="scrim"></div>`;
   const burger = $('#burger'), side = $('#side');
   const setOpen = open => { document.body.classList.toggle('drawer', open); burger.setAttribute('aria-expanded', open); };
@@ -131,7 +130,7 @@ function render() {
 function route() {
   const el = $('#page'); if (!el) return;
   if (!location.hash.replace('#/', '') && landing()) history.replaceState(null, '', '#/' + landing()); // the start page shows in the address and the menu
-  const name = (location.hash.replace('#/', '') || 'my').split('?')[0]; // #/kb?c=… — the part after «?» is the page's own address
+  const name = (location.hash.replace('#/', '') || 'field').split('?')[0]; // #/kb?c=… — the part after «?» is the page's own address
   const hub = (window.HUBS || []).find(h => h.some(x => x[0] === name)), inMenu = r => !!document.querySelector(`.sidenav a[data-r="${r}"]`);
   const head = hub ? (inMenu(name) ? name : (hub.find(x => inMenu(x[0])) || hub[0])[0]) : name; // the menu line this page belongs to
   document.querySelectorAll('.sidenav a, .tabbar a[data-r]').forEach(x => x.classList.toggle('on', x.dataset.r === head || x.dataset.r === name));

@@ -102,7 +102,7 @@ const FIELD = {
       q(sb.from('field_days').select('*').gte('day', a).lte('day', b).order('day')),
       withToday ? q(sb.from('field_live').select('*')) : { data: [] },
       withToday ? q(sb.from('field_visits').select('id,device_id,agent_id,agent_name,supervisor_id,place_key,place_name,planned,lat,lon,started_at,last_seen_at,ended_at,outcome,outcome_final').eq('day', t).order('started_at')) : { data: [] },
-      withToday ? q(sb.from('field_routes').select('agent_id,agent_name,supervisor_id,stats,stops').eq('day', t)) : { data: [] },
+      q(sb.from('field_routes').select('agent_id,agent_name,supervisor_id,stats,stops').eq('day', a)), // of a past day too: which clients were on the route (pulse.js)
       withToday ? q(sb.from('field_events').select('id,supervisor_id,kind,minutes,text,created_at').eq('day', t).order('id', { ascending: false }).limit(200)) : { data: [] },
       FIELD.sups(),
       // the agents' reports to the team bot (RLS: a supervisor gets only his agents); no table / no right — the page works without them
@@ -129,6 +129,8 @@ const FIELD = {
     const ag = new Map();
     for (const r of [...D.rows, ...D.live]) if (!ag.has(r.device_id)) ag.set(r.device_id, { id: r.device_id, name: r.device_name, linko: r.agent_name || '' });
     D.agents = [...ag.values()].sort((x, y) => x.name.localeCompare(y.name));
+    // known: everybody who has a GPS device (of any supervisor) — an agent without one is shown on the money board in every scope
+    if (window.PULSE?.has()) { D.known = new Set([...(days.data || []), ...(live.data || [])].map(r => r.agent_name && PULSE.nk(LX.agentName(r.agent_name))).filter(Boolean)); PULSE.overlay(D); }
     return D;
   },
 
@@ -322,7 +324,7 @@ const FIELD = {
         ${multi ? `<td>${k.nDays}</td>` : ''}<td><b>${k.visits}</b></td>${multi ? `<td>${(k.visits / k.nDays).toFixed(1)}</td>` : ''}<td>${k.clients.size}</td><td>${k.out || ''}</td><td>${FIELD.mins(k.at)}</td><td>${k.visits ? FIELD.mins(k.avg) : '—'}</td>
         <td class="${k.long ? 'neg' : ''}">${k.long || ''}</td><td class="${k.other > 2 * 3600000 * k.nDays ? 'neg' : ''}">${k.otherN ? FIELD.mins(k.other) : ''}</td><td>${k.kmKnown ? Math.round(k.km) : '—'}</td>
         <td>${FIELD.hhmm(k.first)}</td><td>${FIELD.hhmm(k.last)}</td><td>${k.orders ? FIELD.money(k.orders) : ''}</td><td>${k.paid ? FIELD.money(k.paid) : ''}</td><td>${k.rej || ''}</td><td class="${k.noRes ? 'neg' : ''}">${k.noRes || ''}</td>${(f => `<td class="${f != null && f < 80 ? 'neg' : ''}">${f != null ? f + '%' : '—'}</td>`)(FIELD.fullOf(D, a.id))}</tr>`).join('')}
-    </tbody></table></div><p class="mut fd-note">«Начало» и «Конец» — первое и последнее движение по GPS (в среднем за дни периода). «Не у клиентов» — остановки дольше 2 минут с 7:00 до 21:00 там, где рядом нет ни одного клиента. «Полнота отчётов» — насколько полно агент ответил на 7 вопросов бота после визитов (визит без ответа = 0 из 7; ниже 80% — красным). «Без итога» — визиты, после которых за 2 часа в LINKO не появилось ни заказа, ни оплаты, ни отказа. Заказы и оплаты — точно как в LINKO: заказы, оформленные агентом в этот день (отменённые не считаются), и деньги, принятые им от клиентов; пересчитываются каждые 15 минут за весь период, поэтому правки в LINKO доходят и до прошлых дней.</p></section>`;
+    </tbody></table></div><p class="mut fd-note">«Начало» и «Конец» — первое и последнее движение по GPS (в среднем за дни периода). «Не у клиентов» — остановки дольше 2 минут с 7:00 до 21:00 там, где рядом нет ни одного клиента. «Полнота отчётов» — насколько полно агент ответил на 7 вопросов бота после визитов (визит без ответа = 0 из 7; ниже 80% — красным). «Без итога» — визиты, после которых за 2 часа в LINKO не появилось ни заказа, ни оплаты, ни отказа. Заказы и оплаты — точно как в LINKO, по всем клиентам агента, по маршруту и вне маршрута (отменённые заказы не считаются); правки в LINKO доходят и до прошлых дней.</p></section>`;
   },
 
   heat(D) {
@@ -342,9 +344,10 @@ const FIELD = {
     const nav = days.length > 1 ? `<div class="fd-dnav" role="group" aria-label="День">${days.map(d => `<button type="button" class="fd-chip ${d === day ? 'on' : ''}" data-fda="${esc(devId)}" data-day="${d}" aria-pressed="${d === day}">${FIELD.dlabel(d)}</button>`).join('')}</div>` : '';
     const head = `<div class="fd-dhead"><div class="fd-dname"><span class="fd-av" aria-hidden="true">${FIELD.initials(a?.name)}</span><span><h3>${esc(a?.name || '')}</h3>${a?.linko ? `<small class="mut">${esc(a.linko)}</small>` : ''}</span></div><button type="button" class="btn gray sm" id="fdClose">${FIELD.ic('x')} Закрыть</button></div>`;
     const agentBox = FIELD.agentBlock(D, devId), R = FIELD.reps(D, devId, day), ms = FIELD.moState(R.m), hasRpt = typeof RPT !== 'undefined';
+    const money = window.PULSE ? PULSE.dayMoney(D, FIELD.linkoOf(D, devId), day) : '';
     // the morning report: a button that unfolds it right here
     const mo = hasRpt ? `<details class="fd-mo" id="fdMo"${FIELD.st.mo ? ' open' : ''}><summary><span class="fd-mob">${FIELD.ic('sun')} Утренний отчёт</span><span class="fd-rb ${ms[0]}">${esc(ms[1])}</span>${FIELD.ic('chev', 'fd-i fd-chev')}</summary><div class="rp">${RPT.morning(R.m)}</div></details>` : '';
-    if (!r) return `<section class="fd-sec fd-day" id="fdDay">${head}${mo}${agentBox}${nav}<p class="mut">За этот день данных GPS нет.</p>${FIELD.restReps(R.vr)}</section>`;
+    if (!r) return `<section class="fd-sec fd-day" id="fdDay">${head}${mo}${agentBox}${nav}<p class="mut">За этот день данных GPS нет.</p>${money}${FIELD.restReps(R.vr)}</section>`;
     const k = FIELD.agg([r]), L = r.linko || {};
     const T0 = 7 * 60, T1 = 21 * 60, pos = t => Math.min(100, Math.max(0, (FIELD.minOfDay(t) - T0) / (T1 - T0) * 100));
     const stops = (r.stops || []).filter(s => FIELD.minOfDay(s.b) > T0 && FIELD.minOfDay(s.a) < T1);
@@ -361,10 +364,11 @@ const FIELD = {
       return `<li class="${FIELD.kind(s)} has"><details data-fdv="${v.id}"${FIELD.st.open[v.id] ? ' open' : ''}><summary class="fd-sg">${row}</summary><div class="fd-rep rp">${RPT.visitDetail(v)}</div></details></li>`;
     }).join('');
     return `<section class="fd-sec fd-day" id="fdDay">${head}${mo}${agentBox}<h4 class="fd-h4">День: ${FIELD.dlabel(day, true)}</h4>${nav}
-      <div class="fd-dstats"><span>визитов <b>${k.visits}</b></span><span>у клиентов <b>${FIELD.mins(k.at)}</b></span><span>не у клиентов <b>${FIELD.mins(k.other)}</b></span><span>в пути <b>${r.move_s ? FIELD.mins(r.move_s * 1000) : '—'}</b></span><span>рабочий пробег <b>${FIELD.wkm(r) != null ? Math.round(FIELD.wkm(r)) + ' км' : '—'}</b>${r.km != null && r.work_km != null ? ` <small class="mut">(за сутки ${Math.round(r.km)})</small>` : ''}</span>${r.home_out ? `<span>вышел из дома <b>${FIELD.hm(r.home_out)}</b></span><span>${r.home_in ? `вернулся домой <b>${FIELD.hm(r.home_in)}</b>` : '<b>домой до 22:00 не вернулся</b>'}</span>` : `<span>движение <b>${FIELD.hm(r.first_at)}–${FIELD.hm(r.last_at)}</b></span>`}${L.plan ? `<span>маршрут LINKO <b>${L.done || 0}/${L.plan}</b></span><span>заказы <b>${FIELD.money(L.orders)}</b>${L.orders_n ? ` <small>(${L.orders_n})</small>` : ''}</span><span>оплаты <b>${FIELD.money(L.paid)}</b></span>${L.rejections ? `<span>отказы <b>${L.rejections}</b></span>` : ''}` : ''}</div>
+      <div class="fd-dstats"><span>визитов <b>${k.visits}</b></span><span>у клиентов <b>${FIELD.mins(k.at)}</b></span><span>не у клиентов <b>${FIELD.mins(k.other)}</b></span><span>в пути <b>${r.move_s ? FIELD.mins(r.move_s * 1000) : '—'}</b></span><span>рабочий пробег <b>${FIELD.wkm(r) != null ? Math.round(FIELD.wkm(r)) + ' км' : '—'}</b>${r.km != null && r.work_km != null ? ` <small class="mut">(за сутки ${Math.round(r.km)})</small>` : ''}</span>${r.home_out ? `<span>вышел из дома <b>${FIELD.hm(r.home_out)}</b></span><span>${r.home_in ? `вернулся домой <b>${FIELD.hm(r.home_in)}</b>` : '<b>домой до 22:00 не вернулся</b>'}</span>` : `<span>движение <b>${FIELD.hm(r.first_at)}–${FIELD.hm(r.last_at)}</b></span>`}${L.plan ? `<span>маршрут LINKO <b>${L.done || 0}/${L.plan}</b></span>` : ''}${L.plan || L.orders || L.paid ? `<span>заказы <b>${FIELD.money(L.orders)}</b>${L.orders_n ? ` <small>(${L.orders_n})</small>` : ''}</span><span>оплаты <b>${FIELD.money(L.paid)}</b></span>${L.rejections ? `<span>отказы <b>${L.rejections}</b></span>` : ''}` : ''}</div>
       ${bar}
       <h4 class="fd-h4">Визиты <small class="mut">нажмите на клиента — откроется отчёт агента: о чём говорили, что предложил, что ответил клиент</small></h4>
       <div class="fd-dgrid"><ol class="fd-stops">${list || '<li class="mut">Остановок нет.</li>'}</ol><div class="fd-map" id="fdMap" role="region" aria-label="Карта остановок"></div></div>
+      ${money}
       ${FIELD.restReps(P.rest)}
       ${r.live ? '<p class="mut fd-note">Пока показаны визиты, найденные в течение дня; полная картина по GPS-истории (пробег, остановки не у клиентов) обновляется каждые 15 минут.</p>' : ''}</section>`;
   },
@@ -660,7 +664,7 @@ EXT_PAGES.field = async el => {
       <label class="fd-cal" id="fdCal">${FIELD.ic('cal')}<span id="fdCalT">Календарь</span><input type="date" id="fdDayPick" aria-label="Выбрать день в календаре"></label></div>
       <select id="fdAgent" aria-label="Агент"><option value="">Все агенты</option></select>
       <select id="fdScope" hidden aria-label="Чьи агенты"></select></div>
-    <div id="fdBody"></div>`;
+    <div id="fdHero"></div><div id="fdMoney"></div><div id="fdBody"></div>`;
   const t = FIELD.today(), pick = $('#fdDayPick', el);
   pick.max = t;
   // the calendar button shows the chosen day; «Сегодня» / «Вчера» light up when the day is one of them
@@ -687,12 +691,13 @@ EXT_PAGES.field = async el => {
     bell.onclick = async () => { try { await Notification.requestPermission(); } catch { /* ignored */ } bell.hidden = Notification.permission !== 'default'; toast(Notification.permission === 'granted' ? 'Уведомления включены — придут, даже когда вкладка свёрнута' : 'Уведомления не разрешены'); };
   }
   let D = null, busy = false;
+  if (window.PULSE) { PULSE.css(); await CRMLocal.ready; PULSE.redraw = () => { if ($('#fdBody', el)) draw(true); }; if (!$('#fdBody', el)) return; } // gone to another page meanwhile
   const draw = async soft => {
-    if (!el.isConnected) { clearInterval(FIELD.timer); clearInterval(FIELD.tick); return; }
+    if (!$('#fdBody', el)) { clearInterval(FIELD.timer); clearInterval(FIELD.tick); return; }
     if (busy) return; busy = true;
-    try { D = await FIELD.load(); } catch (e) { busy = false; $('#fdBody', el).innerHTML = UI.empty('Не удалось загрузить «Пульс»', esc(e.message || e)); return; }
+    try { D = await FIELD.load(); } catch (e) { busy = false; if ($('#fdBody', el)) $('#fdBody', el).innerHTML = UI.empty('Не удалось загрузить «Пульс»', esc(e.message || e)); return; }
     busy = false;
-    if (!el.isConnected) return;
+    if (!$('#fdBody', el)) return;
     const sel = $('#fdScope', el);
     if (FIELD.isMgr()) {
       sel.hidden = false;
@@ -709,6 +714,14 @@ EXT_PAGES.field = async el => {
     let focus = S.focus && view.agents.some(x => x.id === S.focus.device) && S.focus.day >= a && S.focus.day <= b ? S.focus : null;
     if (!focus && S.agent) { const last = [...D.days].reverse().find(d => view.rows.some(r => r.day === d)); if (last) focus = { device: S.agent, day: last }; }
     const body = $('#fdBody', el), keep = soft ? window.scrollY : null;
+    // the money (pulse.js): the blue panel and the board live in their own boxes; a board being typed in is left alone
+    if (window.PULSE?.has()) {
+      const box = $('#fdMoney', el), typing = soft && box.contains(document.activeElement) && /^(INPUT|SELECT)$/.test(document.activeElement.tagName);
+      let hero = ''; try { hero = await PULSE.hero(D, S.agent); } catch (e) { console.warn('Пульс: панель периода', e); }
+      if (!el.isConnected || !$('#fdHero', el)) return;
+      $('#fdHero', el).innerHTML = hero;
+      if (!typing) try { PULSE.mount(box, D, S.agent); } catch (e) { console.warn('Пульс: деньги', e); box.innerHTML = ''; }
+    }
     const empty = !view.agents.length ? UI.empty('Агентов не видно', FIELD.isMgr() ? 'Выберите выше, чьих агентов показать, или другой период.' : 'За этот период данных нет, или за вами пока не закреплены агенты с GPS.') : '';
     body.innerHTML = empty || `${FIELD.nowCards(view)}${FIELD.dayCards(view)}${focus ? FIELD.dayView(D, focus.device, focus.day) : ''}${FIELD.table(view)}${FIELD.mileage(view)}${FIELD.feed(view)}
       ${D.noHistory ? '<p class="mut fd-note">История по дням (вчера, неделя, месяц) ещё не подключена — видно только сегодня.</p>' : ''}`;

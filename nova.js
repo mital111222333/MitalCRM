@@ -231,11 +231,11 @@
 
   async function pulse(el) {
     el.innerHTML = `<div class="page-head"><div><h2>Пульс</h2><div class="sub" id="nvSub">Собираю картину…</div></div>
-      <div class="actions no-print"><button class="btn gray" id="nvFind" type="button">Найти клиента</button><a class="btn" href="#/my">Мой день →</a></div></div>
+      <div class="actions no-print"><button class="btn gray" id="nvFind" type="button">Найти клиента</button><a class="btn" href="#/field">Пульс →</a></div></div>
       <div class="nv-skel" aria-hidden="true"><i></i><i></i><i></i><i></i></div>`;
     el.querySelector('#nvFind').onclick = () => PAL.open();
     let D;
-    try { if (typeof MY === 'undefined') throw new Error('Модуль «Мой день» не загружен'); D = await MY.fresh(); }
+    try { if (typeof MY === 'undefined') throw new Error('Модуль «Очередь сбора» не загружен'); D = await MY.fresh(); }
     catch (e) { if (el.isConnected) el.querySelector('.nv-skel').outerHTML = UI.empty('Не удалось собрать картину', ex(e.message || e)); return; }
     if (!el.isConnected || !el.querySelector('.nv-skel')) return; // the person went to another page meanwhile
     if (D.empty) {
@@ -281,7 +281,7 @@
       <section class="nv-hero nv-tilt"><div class="nv-hero-l">
         <div class="nv-eyebrow">Обзвон должников сегодня</div>
         <h3>${qTotal && qDone >= qTotal ? 'Все приоритетные отработаны 🎉' : qDone ? `Отработано ${qDone} из ${qTotal}` : 'Обзвон ещё не начат'}</h3>
-        <p>По 10 первых клиентов из очереди каждого агента. Отметки ставятся в «Мой день» и в кабинетах агентов.</p>
+        <p>По 10 первых клиентов из очереди каждого агента. Отметки ставятся в «Очереди сбора» и в кабинетах агентов.</p>
         <div class="nv-res" role="img" aria-label="Результаты звонков сегодня: ${RES.map(([k, t]) => `${t} ${res[k]}`).join(', ')}">${resN ? RES.filter(([k]) => res[k]).map(([k, t, c]) => `<i style="flex:${res[k]};background:${c}" title="${t}: ${res[k]}"></i>`).join('') : '<i style="flex:1"></i>'}</div>
         <div class="nv-legend">${RES.map(([k, t, c]) => `<span><i style="background:${c}"></i>${t} <b>${res[k]}</b></span>`).join('')}</div>
       </div>${orb(qP, qDone, qTotal)}</section>
