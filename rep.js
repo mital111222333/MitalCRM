@@ -187,7 +187,7 @@ function injectGridCss() {
   const st = document.createElement('style'); st.id = 'xgCss';
   st.textContent = `
 .xg-wrap{height:calc(100vh - 215px);min-height:320px;overflow:auto;border:1px solid var(--line-2,var(--line));border-radius:6px;background:var(--card)}
-table.xg{border-collapse:separate;border-spacing:0;width:100%;box-shadow:none;border:0;border-radius:0;overflow:visible;font-size:12px}
+table.xg{border-collapse:separate;border-spacing:0;width:100%;box-shadow:none;border:0;border-radius:0;overflow:visible!important;font-size:12px}
 table.xg th,table.xg td{padding:2px 6px;border-right:1px solid var(--line);border-bottom:1px solid var(--line);white-space:nowrap;vertical-align:middle;line-height:1.25;background:var(--card)}
 table.xg tbody tr:nth-child(even) td{background:color-mix(in srgb,var(--text) 3.5%,var(--card))}
 table.xg tbody tr:hover td{background:color-mix(in srgb,var(--c1,#2a9d8f) 11%,var(--card))}
@@ -225,7 +225,18 @@ table.xg td.ed input.num{text-align:right}
 .xf-pop .xb{display:flex;gap:8px;justify-content:flex-end;padding:6px 10px 4px}
 .xf-pop .xp{padding:6px 10px}
 .xf-pop .xp textarea,.xf-pop .xp input{width:100%;box-sizing:border-box;font-size:13px}
-@media print{.xg-wrap{height:auto;overflow:visible}}`;
+table.xg thead th .rz{position:absolute;top:0;right:-4px;bottom:0;width:8px;cursor:col-resize;z-index:3}
+table.xg thead th .rz:hover{background:color-mix(in srgb,var(--c1,#2a9d8f) 45%,transparent)}
+table.xg thead th.drg{opacity:.45}
+table.xg thead th.dl{box-shadow:inset 3px 0 0 var(--c1,#2a9d8f)}
+table.xg thead th.dr{box-shadow:inset -3px 0 0 var(--c1,#2a9d8f)}
+table.xg tbody{user-select:none}
+table.xg tbody td.xs{background-color:color-mix(in srgb,#3b82f6 22%,var(--card))!important}
+table.xg tbody td.xa{outline:2px solid #3b82f6;outline-offset:-2px}
+.xg-wrap:focus{outline:none}
+.xg-status{display:flex;flex-wrap:wrap;gap:4px 16px;justify-content:space-between;align-items:center;padding:6px 4px 0;font-size:12px;min-height:22px}
+.xg-status #xgSum{font-weight:600;font-variant-numeric:tabular-nums}
+@media print{.xg-wrap{height:auto!important;overflow:visible}.xg-status{display:none}}`;
   document.head.appendChild(st);
 }
 let XPOP = null;
@@ -279,15 +290,12 @@ REP.debt = async (el, mode) => {
     ${UI.panel('Возраст долга по агентам', CH.stack100(d.agents.filter(a => a.debt > 0).map(a => ({ label: `${a.agent} · $${f(a.debt)}`, segs: REP.BUCKETS.map(([k, n, color]) => ({ name: n, value: sumB(debtors.filter(c => c.agent === a.agent), k), color })) }))), { cls: 'w7', sub: 'Сколько дней прошло с последней оплаты клиента' })}
     ${UI.panel('Весь долг по сроку', CH.hbars(REP.BUCKETS.map(([k, n, color]) => ({ label: n, value: sumB(debtors, k), color, sub: `${debtors.filter(c => c.bucket === k).length} кл.` })), { fmt: UI.fmt0 }), { cls: 'w5' })}
   </div>`;
-  const calHtml = () => `    ${(() => { const t0 = REP.today(), by = new Map(); let cnt = 0; for (const c of list) { const pl = PAYPLAN.of(c.name); if (pl.length) cnt++; for (const x of pl) { const o = by.get(x.d) || { sum: 0, n: 0 }; o.sum += x.s; o.n++; by.set(x.d, o); } }
-      const days = [...by.entries()].sort((a, b) => a[0].localeCompare(b[0])), todaySum = by.get(t0)?.sum || 0, all = days.reduce((a, [, o]) => a + o.sum, 0);
-      return UI.panel('Ожидаемые оплаты по датам', days.length ? CH.hbars(days.slice(0, 20).map(([dt, o]) => ({ label: UI.dateRu(dt) + (dt === t0 ? ' · сегодня' : dt < t0 ? ' · прошла' : ''), sub: `${o.n} ${UI.plural(o.n, 'клиент', 'клиента', 'клиентов')}`, value: o.sum, color: dt < t0 ? 'var(--c-other, #999)' : 'var(--c3)' })), { unit: ' $', fmt: f }) : '<p class="mut">Пока ничего не вписано. В таблице ниже нажмите «＋» у клиента и напишите, когда и сколько он заплатит.</p>', { cls: 'w12', sub: days.length ? `Вписано по ${cnt} клиентам на $${f(all)}${todaySum ? ` · сегодня ждём $${f(todaySum)}` : ''}` : 'Ваш график оплат по клиентам, сложенный по дням' }); })()}
+  const HINT = 'Как в Excel:\n• Название столбца — фильтр и сортировка. Перетащите заголовок — столбец встанет в другое место. Потяните за правый край заголовка — ширина (двойной клик — вернуть).\n• Выделите ячейки мышкой (или Shift + стрелки) — внизу сумма, среднее, мин и макс. Ctrl+C — скопировать в Excel.\n• Стрелки — ходить по ячейкам, Enter — править (Агент, План продаж, План сбора, Дата оплаты, Ещё оплатит, Заметка), Esc — отмена.\n• «Столбцы» — показать или скрыть, порядок; «Вид» — готовые и свои наборы столбцов и фильтров.\n• Красная дата — уже прошла. «Остаток клиента» = план сбора минус собрано.';
+  const gridHtml = () => `    ${UI.panel('Все клиенты', `<div class="bar">${REP.agentFilter(d, S.agent)}<select id="rB" aria-label="Срок"><option value="">Любой срок</option>${REP.BUCKETS.map(([k, n]) => `<option value="${k}" ${k === S.bucket ? 'selected' : ''}>${n}</option>`).join('')}</select><select id="xgView" aria-label="Вид таблицы" title="Готовые и ваши наборы столбцов и фильтров"></select><button class="btn gray sm" id="xgCols" type="button">▦ Столбцы</button><span class="spacer"></span><button class="btn gray sm" id="xgReset" style="display:none">✕ Снять все фильтры</button><button class="btn gray sm" id="xgHelp" type="button" title="${esc(HINT)}" aria-label="Подсказка">?</button></div>
+      <div class="xg-wrap" id="xgW" tabindex="0"></div>
+      <div class="xg-status"><span id="xgInfo" class="mut"></span><span id="xgSum"></span></div>`, { cls: 'w12' })}
 `;
-  const gridHtml = () => `    ${UI.panel('Все клиенты', `<div class="bar">${REP.agentFilter(d, S.agent)}<select id="rB" aria-label="Срок"><option value="">Любой срок</option>${REP.BUCKETS.map(([k, n]) => `<option value="${k}" ${k === S.bucket ? 'selected' : ''}>${n}</option>`).join('')}</select><span id="xgInfo" class="mut"></span><span class="spacer"></span><button class="btn gray sm" id="xgReset" style="display:none">✕ Снять все фильтры</button></div>
-      <div class="xg-wrap" id="xgW"></div>
-      <p class="mut" style="margin:8px 0 0;font-size:12px">Нажмите на название столбца — откроется фильтр и сортировка, как в Excel. Нажмите на ячейку <b>Агент, План продаж, План сбора, Дата оплаты, Ещё оплатит, Заметка</b> — правка прямо в таблице (Enter — сохранить и перейти на строку ниже, Esc — отмена). Красная дата — уже прошла. «Остаток клиента» = план сбора минус собрано. Меню слева сворачивается кнопкой ☰ в верхней панели.</p>`, { cls: 'w12' })}
-`;
-  body.innerHTML = mode === 'plan' ? planHtml() : `<div class="grid">${gridHtml()}${calHtml()}</div>`;
+  body.innerHTML = mode === 'plan' ? planHtml() : `<div class="grid">${gridHtml()}</div><div id="xgSp"></div>`;
   if (mode === 'plan') { $('#rPrint', el).onclick = REP.print; return; }
   injectGridCss();
   const t0g = REP.today(), EMPTY = '(Пустые)', agentNames = [...new Set(d.clients.map(c => c.agent).concat(agents))].filter(Boolean).sort((x, y) => x.localeCompare(y));
@@ -345,21 +353,218 @@ REP.debt = async (el, mode) => {
     return rows;
   };
 
-  // ----- table skeleton -----
-  const wrap = $('#xgW', body);
-  wrap.innerHTML = `<table class="xg"><thead><tr><th class="rn" style="cursor:default">№</th>${COLS.map((col, i) => `<th class="${i === 0 ? 'c1' : ''}" data-k="${col.k}" title="Нажмите — фильтр и сортировка"><div class="th"><span class="tt">${col.t}<span class="si"></span></span><i class="fb">▾</i></div></th>`).join('')}</tr></thead>
-    <tbody></tbody><tfoot><tr><td class="rn"></td>${COLS.map((col, i) => `<td class="${i === 0 ? 'c1' : ''} ${col.kind === 'num' ? 'n' : ''}" data-t="${col.k}"></td>`).join('')}</tr></tfoot></table>`;
-  const tb = $('tbody', wrap);
-  let cur = [];
+  // ----- column layout: order, hidden, widths (kept in the synced state, so the same on every device) -----
+  const XGS = (CRMLocal.ext().xg ||= {}), L = (XGS.an ||= {});
+  L.order ||= []; L.hide ||= []; L.w ||= {}; L.views ||= []; if (L.bars === undefined) L.bars = true;
+  const saveL = () => CRMLocal.touch();
+  const REST = COLS.slice(1);
+  const orderAll = () => { const known = L.order.map(k => REST.find(c => c.k === k)).filter(Boolean); return known.concat(REST.filter(c => !known.includes(c))); };
+  let VC = [];
+  const applyW = () => { let s = document.getElementById('xgWcss'); if (!s) { s = document.createElement('style'); s.id = 'xgWcss'; document.head.appendChild(s); } s.textContent = Object.entries(L.w).filter(([k, w]) => /^\w+$/.test(k) && w > 0).map(([k, w]) => `#xgW table.xg [data-k="${k}"],#xgW table.xg [data-t="${k}"]{width:${w}px;min-width:${w}px;max-width:${w}px;overflow:hidden;text-overflow:ellipsis}`).join('\n'); };
+  // ready-made views + your own: which columns, in which order, filters and sorting
+  const VIEWS = [
+    { id: 'all', name: 'Все столбцы', cols: REST.map(c => c.k), f: {}, sort: { k: 'score', dir: -1 } },
+    { id: 'collect', name: 'Сбор оплат', cols: ['agent', 'debt', 'pay', 'pool', 'paid', 'left', 'date', 'tot', 'inv', 'note'], f: {}, sort: { k: 'debt', dir: -1 } },
+    { id: 'sales', name: 'Продажи', cols: ['agent', 'buy', 'plan', 'sold', 'ret', 'debt', 'note'], f: {}, sort: { k: 'sold', dir: -1 } },
+    { id: 'debtors', name: 'Должники', cols: ['agent', 'debt', 'pay', 'buy', 'inv', 'date', 'tot', 'note'], f: { debt: { sel: null, cond: { op: 'gt', a: '0' } } }, sort: { k: 'debt', dir: -1 } },
+  ];
+  const applyView = v => {
+    const cols = (v.cols || v.order || []).filter(k => REST.some(c => c.k === k));
+    L.order = cols.concat(REST.map(c => c.k).filter(k => !cols.includes(k)));
+    L.hide = v.hide ? v.hide.slice() : REST.map(c => c.k).filter(k => !cols.includes(k));
+    S.f = JSON.parse(JSON.stringify(v.f || {})); S.sort = { ...(v.sort || { k: 'score', dir: -1 }) }; L.cur = v.id || 'u:' + v.name;
+    saveL(); skel(); draw();
+  };
+
+  // ----- table skeleton (rebuilt when columns move, hide or show) -----
+  const wrap = $('#xgW', body), stEl = $('.xg-status', body), spEl = $('#xgSp', body);
+  let tb = null, cur = [], sel = null; const MAX = 1000;
+  const skel = () => {
+    VC = [COLS[0], ...orderAll().filter(c => !L.hide.includes(c.k))];
+    wrap.innerHTML = `<table class="xg"><thead><tr><th class="rn" style="cursor:default">№</th>${VC.map((col, i) => `<th class="${i === 0 ? 'c1' : ''} ${col.kind === 'num' ? 'n' : ''}" data-k="${col.k}"${i ? ' draggable="true"' : ''} title="Нажмите — фильтр и сортировка${i ? '. Перетащите — переставить столбец' : ''}"><div class="th"><span class="tt">${col.t}<span class="si"></span></span><i class="fb">▾</i></div><span class="rz" title="Потяните — ширина столбца. Двойной клик — как было"></span></th>`).join('')}</tr></thead>
+    <tbody></tbody><tfoot><tr><td class="rn"></td>${VC.map((col, i) => `<td class="${i === 0 ? 'c1' : ''} ${col.kind === 'num' ? 'n' : ''}" data-t="${col.k}"></td>`).join('')}</tr></tfoot></table>`;
+    tb = $('tbody', wrap); sel = null; applyW();
+  };
+  // Excel-style data bars in money columns (share of the biggest value on screen)
+  const BARS = { debt: '#e76f51', sold: 'var(--c1,#2a9d8f)', paid: 'var(--c3,#2a9d8f)', plan: 'var(--c1,#2a9d8f)', pool: 'var(--c3,#2a9d8f)' };
   const draw = () => {
-    cur = view(); const MAX = 1000;
-    tb.innerHTML = cur.slice(0, MAX).map((c, i) => `<tr data-n="${esc(c.name)}" class="${S.selName === c.name ? 'sel' : ''}"><td class="rn">${i + 1}</td>${COLS.map((col, j) => `<td data-k="${col.k}" class="${j === 0 ? 'c1' : ''} ${col.kind === 'num' ? 'n' : ''} ${col.edit ? 'ed' : ''}">${j === 0 ? `<a class="clink" data-client="${esc(c.name)}">${esc(c.name)}</a>` : col.cell ? col.cell(c) : esc(String(col.v(c) ?? ''))}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${COLS.length + 1}" class="mut" style="padding:18px;text-align:center">По фильтрам никого нет</td></tr>`;
-    for (const col of COLS) $(`[data-t="${col.k}"]`, wrap).textContent = col.tot ? f(cur.reduce((a, c) => a + ((col.vt ? col.vt(c) : col.v(c)) || 0), 0)) : '';
+    cur = view();
+    const mx = {}; if (L.bars) for (const k of Object.keys(BARS)) { const col = COLS.find(x => x.k === k); mx[k] = Math.max(0, ...cur.map(c => col.v(c) || 0)); }
+    const bar = (col, c) => { if (!L.bars || !mx[col.k]) return ''; const v = col.v(c) || 0; if (v <= 0) return ''; const p = Math.max(2, Math.round(v / mx[col.k] * 100)); return ` style="background-image:linear-gradient(90deg,color-mix(in srgb,${BARS[col.k]} 26%,transparent) ${p}%,transparent ${p}%)"`; };
+    tb.innerHTML = cur.slice(0, MAX).map((c, i) => `<tr data-n="${esc(c.name)}" class="${S.selName === c.name ? 'sel' : ''}"><td class="rn">${i + 1}</td>${VC.map((col, j) => `<td data-k="${col.k}" class="${j === 0 ? 'c1' : ''} ${col.kind === 'num' ? 'n' : ''} ${col.edit ? 'ed' : ''}"${bar(col, c)}>${j === 0 ? `<a class="clink" data-client="${esc(c.name)}">${esc(c.name)}</a>` : col.cell ? col.cell(c) : esc(String(col.v(c) ?? ''))}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${VC.length + 1}" class="mut" style="padding:18px;text-align:center">По фильтрам никого нет</td></tr>`;
+    for (const col of VC) $(`[data-t="${col.k}"]`, wrap).textContent = col.tot ? f(cur.reduce((a, c) => a + ((col.vt ? col.vt(c) : col.v(c)) || 0), 0)) : '';
     $('tfoot td:nth-child(2)', wrap).textContent = `Итого · ${cur.length}`;
     wrap.querySelectorAll('thead th[data-k]').forEach(th => { const k = th.dataset.k; th.classList.toggle('fa', !!S.f[k]); th.querySelector('.si').textContent = S.sort.k === k ? (S.sort.dir > 0 ? ' ▲' : ' ▼') : ''; });
-    $('#xgInfo', body).textContent = `Показано ${cur.length} из ${list.length}${cur.length > MAX ? ` (на экране первые ${MAX})` : ''} · долг $${f(cur.reduce((a, c) => a + c.debt, 0))} · остаток клиентов $${f(cur.reduce((a, c) => a + (c.pool ? Math.max(0, c.pool - c.paid) : 0), 0))} (пул − собрано = $${f(cur.reduce((a, c) => a + (c.pool || 0) - (c.paid || 0), 0))}: разница — переплаты и оплаты вне плана) · вписано $${f(cur.reduce((a, c) => a + sum0(c), 0))}`;
+    $('#xgInfo', body).textContent = `Показано ${cur.length} из ${list.length}${cur.length > MAX ? ` (на экране первые ${MAX})` : ''} · долг $${f(cur.reduce((a, c) => a + c.debt, 0))} · остаток клиентов $${f(cur.reduce((a, c) => a + (c.pool ? Math.max(0, c.pool - c.paid) : 0), 0))} · вписано $${f(cur.reduce((a, c) => a + sum0(c), 0))}`;
+    $('#xgInfo', body).title = `пул − собрано = $${f(cur.reduce((a, c) => a + (c.pool || 0) - (c.paid || 0), 0))}: разница с остатком — переплаты и оплаты вне плана`;
     $('#xgReset', body).style.display = Object.keys(S.f).length ? '' : 'none';
+    viewSel(); sel = null; paintSel(); fit();
   };
+
+  // ----- views select -----
+  const viewSel = () => {
+    const vs = $('#xgView', body); if (!vs) return;
+    vs.innerHTML = `<option value="" ${!L.cur ? 'selected' : ''}>Вид: свой</option>${VIEWS.map(v => `<option value="${v.id}" ${L.cur === v.id ? 'selected' : ''}>Вид: ${esc(v.name)}</option>`).join('')}${L.views.map(v => `<option value="u:${esc(v.name)}" ${L.cur === 'u:' + v.name ? 'selected' : ''}>★ ${esc(v.name)}</option>`).join('')}<option value="+save">💾 Сохранить как вид…</option>${L.views.length ? '<option value="+del">🗑 Удалить свой вид…</option>' : ''}`;
+  };
+  $('#xgView', body).onchange = e => {
+    const v = e.target.value;
+    if (v === '+save') {
+      const name = (prompt('Название вида (например «Утренний обзвон»):', '') || '').trim().slice(0, 40);
+      if (name) { L.views = L.views.filter(x => x.name !== name).concat({ name, order: orderAll().map(c => c.k), hide: L.hide.slice(), f: JSON.parse(JSON.stringify(S.f)), sort: { ...S.sort } }); L.cur = 'u:' + name; saveL(); toast(`Вид «${name}» сохранён`); }
+      return viewSel();
+    }
+    if (v === '+del') {
+      const name = prompt('Какой вид удалить? Впишите название:\n' + L.views.map(x => '• ' + x.name).join('\n'), '');
+      if (name && L.views.some(x => x.name === name.trim())) { L.views = L.views.filter(x => x.name !== name.trim()); if (L.cur === 'u:' + name.trim()) L.cur = ''; saveL(); toast('Вид удалён'); }
+      return viewSel();
+    }
+    if (!v) { L.cur = ''; saveL(); return; }
+    const one = v.startsWith('u:') ? L.views.find(x => 'u:' + x.name === v) : VIEWS.find(x => x.id === v);
+    if (one) applyView(one);
+  };
+
+  // ----- «Столбцы»: show / hide, order, data bars, reset -----
+  $('#xgCols', body).onclick = e => {
+    const pop = document.createElement('div'); pop.className = 'xf-pop';
+    const paint = () => {
+      const all = orderAll();
+      pop.innerHTML = `<div class="xp mut" style="font-size:12px;padding:4px 12px 6px">Галочка — показать столбец, стрелки — порядок. «Клиент» всегда первый.</div>
+        <div class="xl" style="max-height:340px">${all.map((c, i) => `<label style="justify-content:space-between"><span style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-c="${c.k}" ${L.hide.includes(c.k) ? '' : 'checked'}> ${esc(c.t)}</span><span><button class="btn gray sm" type="button" data-up="${i}" ${i ? '' : 'disabled'} aria-label="Выше">↑</button><button class="btn gray sm" type="button" data-dn="${i}" ${i < all.length - 1 ? '' : 'disabled'} aria-label="Ниже">↓</button></span></label>`).join('')}</div>
+        <div class="xs"></div><label class="xp" style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" id="xgBars" ${L.bars ? 'checked' : ''}> Цветные полосы в суммах (долг, продано, собрано, планы)</label>
+        <div class="xb"><button class="btn gray sm" type="button" data-a="reset">Вернуть как было</button><button class="btn sm" type="button" data-a="ok">Готово</button></div>`;
+    };
+    const redo = () => { L.cur = ''; saveL(); skel(); draw(); paint(); };
+    paint(); xgOpen(pop, e.currentTarget);
+    pop.onchange = ev => {
+      const t = ev.target;
+      if (t.id === 'xgBars') { L.bars = t.checked; saveL(); draw(); return; }
+      if (t.dataset.c) { const k = t.dataset.c; L.hide = t.checked ? L.hide.filter(x => x !== k) : L.hide.concat(k); redo(); }
+    };
+    pop.onclick = ev => {
+      const b = ev.target.closest('button'); if (!b) return; ev.preventDefault();
+      const all = orderAll().map(c => c.k);
+      if (b.dataset.up || b.dataset.dn) { const i = Number(b.dataset.up ?? b.dataset.dn), j = b.dataset.up ? i - 1 : i + 1; if (j < 0 || j >= all.length) return; [all[i], all[j]] = [all[j], all[i]]; L.order = all; redo(); }
+      else if (b.dataset.a === 'reset') { L.order = []; L.hide = []; L.w = {}; L.bars = true; redo(); }
+      else if (b.dataset.a === 'ok') xgClose();
+    };
+  };
+
+  // ----- height: the table fills the screen; scrolling the page down hides the page title, the totals row stays visible -----
+  const fit = () => {
+    if (!wrap.isConnected) { removeEventListener('scroll', onFit); removeEventListener('resize', onFit); return; }
+    const nav = document.querySelector('nav.top'), navB = nav ? Math.max(0, nav.getBoundingClientRect().bottom) : 0;
+    if (innerWidth < 700) { wrap.style.height = ''; spEl.style.height = '0'; return; }
+    const r = wrap.getBoundingClientRect(), top = r.top, lim = navB + 6, sp0 = spEl.offsetHeight, docH = document.documentElement.scrollHeight;
+    // everything under the table (status line, paddings) has to fit on screen too; the spacer itself does not count
+    const below = Math.max(0, docH - sp0 - (scrollY + r.bottom));
+    const h = Math.max(260, Math.floor(innerHeight - Math.max(top, lim) - below));
+    // a spacer under the table keeps exactly enough page to scroll the title away, no more (both set together: no scroll jump)
+    const have = docH - sp0 - r.height + h - innerHeight, want = scrollY + Math.max(0, top - lim);
+    wrap.style.height = h + 'px'; spEl.style.height = Math.max(0, Math.ceil(want - have)) + 'px';
+  };
+  const onFit = () => fit(); // scroll / resize events already come once per frame
+  if (REP._fitOff) REP._fitOff();
+  addEventListener('scroll', onFit, { passive: true }); addEventListener('resize', onFit);
+  REP._fitOff = () => { removeEventListener('scroll', onFit); removeEventListener('resize', onFit); };
+  // the wheel over the table first scrolls the page title away, then the rows
+  wrap.addEventListener('wheel', e => {
+    if (e.deltaY <= 0 || Math.abs(e.deltaX) > Math.abs(e.deltaY) || innerWidth < 700) return;
+    const nav = document.querySelector('nav.top'), lim = (nav ? Math.max(0, nav.getBoundingClientRect().bottom) : 0) + 6, gap = wrap.getBoundingClientRect().top - lim;
+    if (gap > 1) { e.preventDefault(); scrollBy(0, Math.min(gap, e.deltaY)); }
+  }, { passive: false });
+
+  // ----- cell selection, status bar sums, copy, arrow keys -----
+  const numOf = (col, c) => (col.tot ? (col.vt ? col.vt(c) : col.v(c)) || 0 : null); // only money columns are summed
+  const txtOf = (col, c) => {
+    if (col.k === 'pay') return c.lastPay ? UI.dateRu(c.lastPay) : '';
+    if (col.k === 'buy') return c.lastBuy ? UI.dateRu(c.lastBuy) : '';
+    if (col.k === 'date') return PAYPLAN.of(c.name).map(x => UI.dateRu(x.d)).join(', ');
+    if (col.k === 'inv') { const x = inv(c); return x ? [x.late > 0.5 ? 'просрочено ' + Math.round(x.late) : '', x.next ? UI.dateRu(x.next.d) + ' ' + Math.round(x.next.s) : ''].filter(Boolean).join('; ') : ''; }
+    if (col.tot) return String(Math.round((numOf(col, c) || 0) * 100) / 100).replace('.', ',');
+    return String(col.v(c) ?? '');
+  };
+  const rng = () => sel && { r1: Math.min(sel.a.r, sel.b.r), r2: Math.max(sel.a.r, sel.b.r), c1: Math.min(sel.a.c, sel.b.c), c2: Math.max(sel.a.c, sel.b.c) };
+  const cellAt = (r, c) => tb.rows[r]?.cells[c + 1];
+  const paintSel = () => {
+    wrap.querySelectorAll('td.xs,td.xa').forEach(x => x.classList.remove('xs', 'xa'));
+    const sumEl = $('#xgSum', body); if (!sel) { sumEl.textContent = ''; return; }
+    const R = rng(); let n = 0, nums = [];
+    for (let r = R.r1; r <= R.r2; r++) for (let c = R.c1; c <= R.c2; c++) { const td = cellAt(r, c); if (td) td.classList.add('xs'); n++; const v = numOf(VC[c], cur[r]); if (v !== null && v !== undefined) nums.push(v); }
+    const a = cellAt(sel.b.r, sel.b.c); if (a) a.classList.add('xa');
+    const fm = v => (Math.abs(v) < 1000 ? UI.fmt0(Math.round(v * 100) / 100) : UI.fmt0(v));
+    sumEl.textContent = n < 2 && !nums.length ? '' : nums.length ? `Ячеек: ${n} · Сумма: ${fm(nums.reduce((s, v) => s + v, 0))} · Среднее: ${fm(nums.reduce((s, v) => s + v, 0) / nums.length)} · Мин: ${fm(Math.min(...nums))} · Макс: ${fm(Math.max(...nums))}` : `Ячеек: ${n}`;
+  };
+  const posOf = td => { const tr = td?.closest('tbody tr'); if (!tr || !tr.dataset.n || !wrap.contains(tr)) return null; return { r: tr.sectionRowIndex, c: Math.max(0, td.cellIndex - 1) }; };
+  let drag = null;
+  wrap.addEventListener('mousedown', e => {
+    if (e.button !== 0) return;
+    const td = e.target.closest('tbody td'); if (!td || e.target.closest('input,select,textarea,button')) return;
+    const p = posOf(td); if (!p) return;
+    if (td.classList.contains('rn')) { sel = { a: { r: p.r, c: 0 }, b: { r: p.r, c: VC.length - 1 } }; drag = { moved: true }; paintSel(); e.preventDefault(); return; }
+    if (e.shiftKey && sel) { sel.b = p; drag = { moved: true }; } else { sel = { a: p, b: { ...p } }; drag = { moved: false }; }
+    paintSel(); wrap.focus({ preventScroll: true });
+    if (!e.target.closest('a')) e.preventDefault(); // no text selection while dragging over cells
+  });
+  wrap.addEventListener('mouseover', e => { if (!drag || !sel) return; const p = posOf(e.target.closest('tbody td')); if (p && (p.r !== sel.b.r || p.c !== sel.b.c)) { sel.b = p; drag.moved = true; paintSel(); } });
+  const onUp = () => { if (drag) setTimeout(() => { drag = null; }, 0); };
+  document.addEventListener('mouseup', onUp);
+  const copySel = () => {
+    const R = rng(); if (!R) return;
+    const rows = []; for (let r = R.r1; r <= R.r2; r++) { if (!cur[r]) continue; const line = []; for (let c = R.c1; c <= R.c2; c++) line.push(c === 0 ? cur[r].name : txtOf(VC[c], cur[r]).replace(/[\t\r\n]+/g, ' ')); rows.push(line.join('\t')); }
+    const txt = rows.join('\r\n');
+    (navigator.clipboard?.writeText(txt) || Promise.reject()).then(() => toast(`Скопировано ${rows.length} × ${R.c2 - R.c1 + 1} — вставьте в Excel (Ctrl+V)`), () => { const t = document.createElement('textarea'); t.value = txt; document.body.appendChild(t); t.select(); document.execCommand('copy'); t.remove(); toast('Скопировано'); });
+  };
+  const keyNav = e => {
+    if (!wrap.isConnected) return document.removeEventListener('keydown', keyNav);
+    if (!sel || XPOP || document.querySelector('.modal-bg') || e.target.closest?.('input,textarea,select,[contenteditable]')) return;
+    const k = e.key, last = Math.min(cur.length, MAX) - 1;
+    if ((e.ctrlKey || e.metaKey) && (k === 'c' || k === 'C' || e.code === 'KeyC')) { e.preventDefault(); return copySel(); }
+    if (k === 'Escape') { sel = null; paintSel(); return; }
+    const mv = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1], Tab: [0, e.shiftKey ? -1 : 1] }[k];
+    if (mv) {
+      e.preventDefault();
+      const b = { r: Math.max(0, Math.min(last, sel.b.r + mv[0])), c: Math.max(0, Math.min(VC.length - 1, sel.b.c + mv[1])) };
+      if (e.shiftKey && k !== 'Tab') sel.b = b; else sel = { a: b, b: { ...b } };
+      paintSel(); scrollToCell(cellAt(b.r, b.c)); return;
+    }
+    if (k === 'Enter' || k === 'F2') {
+      const td = cellAt(sel.b.r, sel.b.c); if (!td) return; e.preventDefault();
+      if (td.classList.contains('ed')) td.click(); else if (sel.b.c === 0) { const a = td.querySelector('a'); if (a) a.click(); } else if (k === 'Enter') { const b = { r: Math.min(last, sel.b.r + 1), c: sel.b.c }; sel = { a: b, b: { ...b } }; paintSel(); scrollToCell(cellAt(b.r, b.c)); }
+    }
+  };
+  // keep the active cell out from under the frozen header, totals row and first columns
+  const scrollToCell = td => {
+    if (!td) return; const w = wrap.getBoundingClientRect(), r = td.getBoundingClientRect();
+    const head = wrap.querySelector('thead')?.offsetHeight || 0, foot = wrap.querySelector('tfoot')?.offsetHeight || 0, left = (wrap.querySelector('thead .c1')?.getBoundingClientRect().right || w.left) - w.left;
+    if (r.top < w.top + head) wrap.scrollTop -= w.top + head - r.top; else if (r.bottom > w.bottom - foot) wrap.scrollTop += r.bottom - (w.bottom - foot);
+    if (!td.classList.contains('c1')) { if (r.left < w.left + left) wrap.scrollLeft -= w.left + left - r.left; else if (r.right > w.right) wrap.scrollLeft += r.right - w.right + 4; }
+  };
+  if (REP._keyOff) REP._keyOff();
+  document.addEventListener('keydown', keyNav); REP._keyOff = () => { document.removeEventListener('keydown', keyNav); document.removeEventListener('mouseup', onUp); };
+
+  // ----- move columns by dragging the header, resize by its right edge -----
+  let dragK = null, resizing = false;
+  wrap.addEventListener('dragstart', e => { const th = e.target.closest?.('thead th[data-k]'); if (!th || resizing) return e.preventDefault(); dragK = th.dataset.k; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', dragK); th.classList.add('drg'); });
+  wrap.addEventListener('dragend', () => { dragK = null; wrap.querySelectorAll('.drg,.dl,.dr').forEach(x => x.classList.remove('drg', 'dl', 'dr')); });
+  wrap.addEventListener('dragover', e => {
+    const th = e.target.closest?.('thead th[data-k]'); if (!dragK || !th || th.dataset.k === COLS[0].k) return;
+    e.preventDefault(); const r = th.getBoundingClientRect(), right = e.clientX > r.left + r.width / 2;
+    wrap.querySelectorAll('.dl,.dr').forEach(x => x.classList.remove('dl', 'dr')); if (th.dataset.k !== dragK) th.classList.add(right ? 'dr' : 'dl');
+  });
+  wrap.addEventListener('drop', e => {
+    const th = e.target.closest?.('thead th[data-k]'); if (!dragK || !th || th.dataset.k === dragK || th.dataset.k === COLS[0].k) return;
+    e.preventDefault(); const right = th.classList.contains('dr'), all = orderAll().map(c => c.k).filter(k => k !== dragK);
+    all.splice(all.indexOf(th.dataset.k) + (right ? 1 : 0), 0, dragK); L.order = all; L.cur = ''; saveL(); dragK = null; skel(); draw();
+  });
+  wrap.addEventListener('mousedown', e => {
+    const h = e.target.closest('.rz'); if (!h) return; e.preventDefault(); e.stopPropagation();
+    const th = h.closest('th'), k = th.dataset.k, x0 = e.clientX, w0 = th.getBoundingClientRect().width; resizing = true;
+    const mv = ev => { L.w[k] = Math.max(36, Math.round(w0 + ev.clientX - x0)); applyW(); };
+    const up = () => { document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up); saveL(); setTimeout(() => { resizing = false; }, 0); };
+    document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
+  }, true);
+  wrap.addEventListener('dblclick', e => { const h = e.target.closest('.rz'); if (!h) return; delete L.w[h.closest('th').dataset.k]; applyW(); saveL(); });
+  skel();
 
   // ----- Excel-style filter popup -----
   const setF = (k, patch) => { const st = { sel: null, cond: null, ...(S.f[k] || {}), ...patch }; if (!st.sel && !st.cond) delete S.f[k]; else S.f[k] = st; draw(); };
@@ -405,7 +610,7 @@ REP.debt = async (el, mode) => {
       else if (a === 'ok') { const pick = keys.filter((_, i) => boxes[i].checked).map(([k]) => k); xgClose(); setF(col.k, { sel: pick.length === keys.length ? null : pick }); }
     };
   };
-  wrap.querySelector('thead').onclick = e => { const th = e.target.closest('th[data-k]'); if (th) { if (XPOP && XPOP.dataset.for === th.dataset.k) return xgClose(); openFilter(th); if (XPOP) XPOP.dataset.for = th.dataset.k; } };
+  const onHead = e => { if (resizing || e.target.closest('.rz')) return; const th = e.target.closest('thead th[data-k]'); if (th) { if (XPOP && XPOP.dataset.for === th.dataset.k) return xgClose(); openFilter(th); if (XPOP) XPOP.dataset.for = th.dataset.k; } };
   $('#xgReset', body).onclick = () => { S.f = {}; draw(); };
 
   // ----- editing right in the table -----
@@ -436,7 +641,10 @@ REP.debt = async (el, mode) => {
     if (col.edit === 'agent') el2.onchange = () => finish(true, false);
   };
   const goNextNone = () => { xgNext = null; };
-  tb.onclick = e => {
+  wrap.onclick = e => {
+    if (e.target.closest('thead')) return onHead(e);
+    if (!e.target.closest('tbody')) return;
+    if (drag?.moved || e.shiftKey || e.ctrlKey || e.metaKey) return; // a range was selected, not a click on one cell
     const tr = e.target.closest('tr'); if (!tr || !tr.dataset.n) return;
     const td = e.target.closest('td.ed');
     if (td && !td.querySelector('input,select') && !e.target.closest('a')) { const c = cur.find(x => x.name === tr.dataset.n), col = COLS.find(x => x.k === td.dataset.k); if (c && col) { tb.querySelectorAll('tr.sel').forEach(x => x.classList.remove('sel')); tr.classList.add('sel'); S.selName = c.name; startEdit(td, c, col); return; } }

@@ -39,7 +39,65 @@ const CARD = {
   // Откуда срок: «договорённость» — график, который вы записали на заказе (кнопка «📅 Срок», как в «Накладных»);
   // если не записан — стандартный график клиента (свой / договор / общий из «Рассрочки»). Что оплачено — считается от долга клиента:
   // оплаты закрывают самые старые заказы, долг лежит на самых новых (так же считает автозагрузка для напоминаний агентам).
-  showPaid: false, tab: '',
+  showPaid: true, tab: '',
+
+  // ---------- период для «Оплаты» и «Накладные»: этот, прошлый, 3/6/12 месяцев или свои даты ----------
+  // Текущий период берётся из уже загруженных данных LINKO, прошлые — прямо из LINKO по месяцам (кусок загружается один раз за сеанс).
+  per: { mode: 'cur' }, xc: new Map(), opened: new Set(), q: '',
+  addMonths(d, n) { const [y, m, dd] = d.split('-').map(Number); return new Date(Date.UTC(y, m - 1 + n, dd, 12)).toISOString().slice(0, 10); },
+  span() {
+    const s = (typeof LX !== 'undefined' && LX.st()) || {}, today = UI.localDate(Date.now()), cf = s.from || today, p = CARD.per;
+    const r = { cur: [cf, today], prev: [CARD.addMonths(cf, -1), CARD.addDays(cf, -1)], m3: [CARD.addMonths(cf, -2), today], m6: [CARD.addMonths(cf, -5), today], m12: [CARD.addMonths(cf, -11), today] }[p.mode] || [p.from || cf, p.to || today];
+    return { from: r[0] <= r[1] ? r[0] : r[1], to: r[0] <= r[1] ? r[1] : r[0], cf };
+  },
+  chunk(from, to) {
+    const key = from + '|' + to; if (CARD.xc.has(key)) return CARD.xc.get(key);
+    const job = { busy: true };
+    // one month after another, not all at once: LINKO answers each in pages and should not get a dozen loads together
+    job.p = CARD._q = (CARD._q || Promise.resolve()).catch(() => {}).then(() => LX.rowsOf(['orders', 'items', 'pays'], from, to)).then(([o, i, p]) => {
+      const M = LX.model(), inCur = r => !r['currency.name'] || r['currency.name'] === M.cur;
+      const O = o.filter(x => inCur(x) && !LX.dead(x.status)), byId = new Map(O.map(x => [x.id, x]));
+      Object.assign(job, { ords: LX.mapOrds(O), lines: LX.mapLines(i.filter(x => inCur(x) && byId.has(x.order_id)), byId), pays: LX.mapPays(p, M.payCur).payments, busy: false });
+    }, e => Object.assign(job, { err: e?.message || String(e), busy: false }));
+    CARD.xc.set(key, job); return job;
+  },
+  // orders, goods and payments of one client over the chosen span; {busy} while LINKO is answering (done() is called after)
+  data(name, k, done) {
+    const { from, to, cf } = CARD.span(), M = LX.model(), same = x => LX.norm(x) === k, parts = [];
+    for (let a = from; a < cf && a <= to;) { const b = [CARD.addDays(CARD.addMonths(a, 1), -1), to, CARD.addDays(cf, -1)].sort()[0]; parts.push({ a, b, j: CARD.chunk(a, b) }); a = CARD.addDays(b, 1); }
+    const pend = parts.filter(x => x.j.busy);
+    if (pend.length) { Promise.all(pend.map(x => x.j.p)).then(done); return { busy: true, n: parts.length }; }
+    const inR = x => x.date >= from && x.date <= to, now = x => x.date >= cf;
+    const ords = [...parts.flatMap(x => x.j.ords || []), ...M.ords.filter(now)].filter(o => same(o.client) && inR(o));
+    const ids = new Set(ords.map(o => String(o.id)));
+    const lines = [...parts.flatMap(x => x.j.lines || []), ...M.lines.filter(now)].filter(l => ids.has(String(l.order)));
+    const pays = [...parts.flatMap(x => x.j.pays || []), ...M.payments.filter(now)].filter(p => same(p.client) && inR(p));
+    // card / bank payments of past periods: LINKO keeps them out of the transactions; the period's final balance («Оплачено») shows them
+    const ups = CRMLocal.engine.getState().ag.uploads || [];
+    for (const x of parts) {
+      if (x.j.err) continue;
+      const last = ups.filter(u => u.period_from === x.a && u.period_to === x.b).sort((u, v) => (u.taken_at < v.taken_at ? -1 : 1)).pop();
+      const r = last && (last.rows || []).find(rr => LX.norm(rr.client) === k); if (!r) continue;
+      const tx = pays.filter(p => p.date >= x.a && p.date <= x.b).reduce((s, p) => s + p.amount, 0), extra = (r.paid || 0) - tx;
+      if (extra > 0.005) pays.push({ date: x.b, time: '', amount: Math.round(extra * 100) / 100, ptype: 'card', client: name, by: '', bal: true });
+    }
+    return { from, to, cf, ords, lines, pays, err: parts.find(x => x.j.err)?.j.err || '' };
+  },
+  perBar(extra = '') {
+    const p = CARD.per, s = CARD.span();
+    return `<div class="bar" style="margin:0 0 10px;flex-wrap:wrap;gap:6px">${[['cur', 'Этот период'], ['prev', 'Прошлый период'], ['m3', '3 месяца'], ['m6', '6 месяцев'], ['m12', '12 месяцев'], ['custom', 'Свои даты']].map(([k, n]) => `<button type="button" class="btn sm ${p.mode === k ? '' : 'gray'}" data-per="${k}">${n}</button>`).join('')}
+      ${p.mode === 'custom' ? `<input type="date" id="cpF" value="${s.from}" aria-label="С"> — <input type="date" id="cpT" value="${s.to}" aria-label="По">` : `<span class="mut" style="font-size:12px">${UI.dateRu(s.from)} — ${UI.dateRu(s.to)}</span>`}<span class="spacer"></span>${extra}</div>`;
+  },
+  // chart points: by day up to 45 days, by week up to 4 months, then by month
+  groups(from, to, rows) {
+    const n = CARD.diffDays(from, to) + 1, unit = n <= 45 ? 'd' : n <= 125 ? 'w' : 'm';
+    const keyOf = d => (unit === 'd' ? d : unit === 'm' ? d.slice(0, 7) : CARD.addDays(d, -((new Date(d + 'T12:00:00Z').getUTCDay() + 6) % 7)));
+    const MON = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
+    const lab = k => (unit === 'd' ? UI.dm(k) : unit === 'm' ? MON[Number(k.slice(5, 7)) - 1] + ' ' + k.slice(2, 4) : 'с ' + UI.dm(k));
+    const keys = []; for (let d = from; d <= to; d = CARD.addDays(d, 1)) { const k = keyOf(d); if (keys[keys.length - 1] !== k) keys.push(k); }
+    const m = new Map(keys.map(k => [k, [0, 0]])); for (const r of rows) { const g = m.get(keyOf(r.d)); if (g) g[r.i] += r.v; }
+    return { unit, pts: keys.map(k => ({ label: lab(k), values: m.get(k).map(v => Math.max(0, Math.round(v * 100) / 100)) })) };
+  },
   r2: v => Math.round((v || 0) * 100) / 100,
   addDays(d, n) { const t = new Date(d + 'T12:00:00Z'); t.setUTCDate(t.getUTCDate() + n); return t.toISOString().slice(0, 10); },
   diffDays: (a, b) => Math.round((Date.parse(b + 'T12:00:00Z') - Date.parse(a + 'T12:00:00Z')) / 864e5),
@@ -111,7 +169,7 @@ const CARD = {
   async open(name) {
     const d = await REP.load(); if (d.empty) return;
     const c = d.clients.find(x => x.name === name); if (!c) return toast('Клиент не найден в последней загрузке');
-    const S = CRMLocal.engine.getState(), pts = CARD.history(S, name), f = UI.fmt0, end = d.forecast.period_end || d.upload.period_to;
+    const f = UI.fmt0, end = d.forecast.period_end || d.upload.period_to;
     const tasks = d.tasks.filter(t => t.client === name), conf = (CRMLocal.ext().tg || {}), agentChat = conf.token && conf.chats?.[c.agent];
     const pct = (a, b) => (b > 0 ? Math.round(a / b * 100) + '%' : '—');
     const m = modal(`<div class="card-head"><div><h3 style="margin:0">${esc(c.name)}</h3>
@@ -157,34 +215,85 @@ const CARD = {
         ${rows || oldRow ? `<div class="tscroll" style="max-height:380px"><table><thead><tr><th>Заказ</th><th class="n">Сумма $</th><th class="n">Оплачено</th><th class="n">Осталось</th><th>Когда должен оплатить</th><th>Статус</th><th></th></tr></thead><tbody>${rows}${oldRow}</tbody></table></div>` : '<p class="pos"><b>✓ Все заказы оплачены</b></p>'}
         <p class="mut" style="margin-top:6px"><small>«📅 Срок» — записать, как договорились по заказу (дата, части, «сразу», 2 недели, 1 месяц…): запись сохранится в «Накладных» и попадёт в напоминания агенту. Без записи действует стандартный график клиента. Что оплачено — считается от долга: оплаты закрывают самые старые заказы.</small></p>`;
     };
+    const noLx = '<p class="mut">Данные LINKO не загружены — нажмите «🔄 Обновить» вверху.</p>';
+    const again = () => { if (m.el.isConnected) draw(); };
+    const busyMsg = D => `<p class="mut">⏳ Загружаю из LINKO оплаты и накладные за ${D.n} ${UI.plural(D.n, 'месяц', 'месяца', 'месяцев')}… Первый раз за год это может занять до минуты, дальше — сразу.</p>`;
+    const errMsg = D => (D.err ? `<p class="neg" style="margin:0 0 8px">⚠ Часть данных из LINKO не загрузилась: ${esc(D.err)}. <a href="#" id="cRetry">Повторить</a></p>` : '');
+    const payHow = p => (p.bal ? 'карта / банк <small class="mut">(по балансу LINKO)</small>' : esc(LX.pt(p.ptype || p.type)));
+    // «Оплаты»: за выбранный период, по дням вместе с покупками
     const payTab = () => {
-      if (typeof LX === 'undefined' || !LX.has()) return '<p class="mut">Данные LINKO не загружены — нажмите «🔄 Обновить» вверху.</p>';
-      const pays = LX.model().payments.filter(p => LX.norm(p.client) === ctx.k).sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
-      if (!pays.length) return '<p class="mut">Оплат за период нет.</p>';
-      const tot = pays.reduce((a, p) => a + p.amount, 0);
-      return `<p style="margin:0 0 8px">Оплачено за период: <b class="pos">$${f(tot)}</b> · ${pays.length} оплат${c.lastPay ? ` · последняя ${UI.dateRu(c.lastPay)}` : ''}</p>
-        <div class="tscroll" style="max-height:380px"><table><thead><tr><th>Дата</th><th>Время</th><th class="n">Сумма $</th><th>Как</th><th>Принял</th></tr></thead><tbody>${pays.map(p => `<tr><td>${UI.dateRu(p.date)}</td><td>${esc(p.time || '')}</td><td class="n"><b class="pos">${f(p.amount)}</b></td><td>${p.bal ? 'карта / банк <small class="mut">(по балансу)</small>' : esc(p.ptype || p.type || '—')}</td><td>${esc(p.courier || p.by || p.agent || '')}</td></tr>`).join('')}</tbody></table></div>`;
+      if (typeof LX === 'undefined' || !LX.has()) return noLx;
+      const D = CARD.data(name, ctx.k, again), head = CARD.perBar('<button class="btn gray sm" id="cPayCsv" type="button">⬇ Excel</button>');
+      if (D.busy) return head + busyMsg(D);
+      const P = D.pays.slice().sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time)), tot = P.reduce((a, p) => a + p.amount, 0);
+      const net = o => o.sum - o.ret, bought = D.ords.reduce((a, o) => a + net(o), 0);
+      const G = CARD.groups(D.from, D.to, [...D.ords.map(o => ({ d: o.date, i: 0, v: net(o) })), ...P.map(p => ({ d: p.date, i: 1, v: p.amount }))]);
+      const days = new Map(); const day = dt => days.get(dt) || days.set(dt, { buy: 0, n: 0, pays: [] }).get(dt);
+      for (const o of D.ords) { const x = day(o.date); x.buy += net(o); x.n++; }
+      for (const p of P) day(p.date).pays.push(p);
+      const rows = [...days.entries()].sort((a, b) => (a[0] < b[0] ? 1 : -1));
+      const nP = P.filter(p => !p.bal).length;
+      return `${head}${errMsg(D)}
+        <div class="kpis kpis-sm">
+          ${UI.tile('Оплатил', '$' + f(tot), { sub: `${nP} ${UI.plural(nP, 'оплата', 'оплаты', 'оплат')}${P.some(p => p.bal) ? ' + карта/банк' : ''}`, tone: tot > 0 ? 'good' : '' })}
+          ${UI.tile('Купил', '$' + f(bought), { sub: `${D.ords.length} ${UI.plural(D.ords.length, 'накладная', 'накладные', 'накладных')}` })}
+          ${UI.tile('Купил − оплатил', (bought - tot >= 0 ? '+$' : '−$') + f(Math.abs(bought - tot)), { sub: bought - tot > 0.5 ? 'долг за это время вырос' : bought - tot < -0.5 ? 'долг за это время уменьшился' : 'ровно', tone: bought - tot > 0.5 ? 'warn' : 'good' })}
+          ${UI.tile('Последняя оплата', P.find(p => !p.bal) ? UI.dateRu(P.find(p => !p.bal).date) : '—', { sub: P.find(p => !p.bal) ? '$' + f(P.find(p => !p.bal).amount) : 'нет оплат за это время' })}
+        </div>
+        ${G.pts.length > 1 ? `<h4 class="ch">Купил и оплатил ${G.unit === 'd' ? 'по дням' : G.unit === 'w' ? 'по неделям' : 'по месяцам'}</h4>${CH.columns(G.pts, [{ name: 'Купил', color: 'var(--c1)' }, { name: 'Оплатил', color: 'var(--c3)' }], { fmt: UI.fmt0, height: 190 })}` : ''}
+        ${rows.length ? `<div class="tscroll" style="max-height:360px;margin-top:8px"><table><thead><tr><th>День</th><th class="n">Купил $</th><th class="n">Оплатил $</th><th>Оплаты: сумма · как · кто принял</th></tr></thead><tbody>${rows.map(([dt, x]) => { const pd = x.pays.reduce((a, p) => a + p.amount, 0); return `<tr><td style="white-space:nowrap">${UI.dateRu(dt)}</td><td class="n">${x.buy ? f(x.buy) + (x.n > 1 ? ` <small class="mut">(${x.n})</small>` : '') : '—'}</td><td class="n">${pd ? `<b class="pos">${f(pd)}</b>` : '—'}</td><td>${x.pays.map(p => `<div><b>$${f(p.amount)}</b> · ${payHow(p)}${p.courier || p.by ? ' · ' + esc(p.courier || p.by) : ''}${p.time ? ` <small class="mut">${esc(p.time)}</small>` : ''}</div>`).join('') || '<span class="mut">—</span>'}</td></tr>`; }).join('')}</tbody></table></div>` : '<p class="mut">За это время ни покупок, ни оплат.</p>'}
+        ${D.from < D.cf ? '<p class="mut" style="margin-top:6px"><small>Прошлые периоды загружаются из LINKO. Оплаты картой или перечислением, которых нет в списке оплат LINKO, показаны одной строкой «по балансу LINKO» в последний день периода — так итог совпадает с «Оплачено» в балансе.</small></p>' : ''}`;
+    };
+    // «Накладные»: каждая накладная за период и что в ней — товары, количество, цена
+    const invTab = () => {
+      if (typeof LX === 'undefined' || !LX.has()) return noLx;
+      const D = CARD.data(name, ctx.k, again), head = CARD.perBar(`<input type="search" id="cInvQ" placeholder="Поиск товара" value="${esc(CARD.q)}" style="min-width:160px"><button class="btn gray sm" id="cInvAll" type="button">${CARD.opened.has('*') ? 'Свернуть все' : 'Раскрыть все'}</button><button class="btn gray sm" id="cInvCsv" type="button">⬇ Excel</button>`);
+      if (D.busy) return head + busyMsg(D);
+      const q = CARD.q.trim().toLowerCase(), byO = new Map();
+      for (const l of D.lines) { const k = String(l.order); if (!byO.has(k)) byO.set(k, []); byO.get(k).push(l); }
+      const hit = l => !q || l.product.toLowerCase().includes(q) || String(l.art).toLowerCase().includes(q) || String(l.brand).toLowerCase().includes(q);
+      const O = D.ords.filter(o => !q || (byO.get(String(o.id)) || []).some(hit)).sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
+      const net = o => o.sum - o.ret, tot = O.reduce((a, o) => a + net(o), 0);
+      const top = new Map(); for (const o of O) for (const l of (byO.get(String(o.id)) || []).filter(hit)) { const t = top.get(l.product) || top.set(l.product, { q: 0, s: 0, n: new Set(), brand: l.brand }).get(l.product); t.q += l.qty - l.ret; t.s += l.sum; t.n.add(String(o.id)); }
+      const TOP = [...top.entries()].sort((a, b) => b[1].s - a[1].s);
+      const isOpen = o => CARD.opened.has('*') || CARD.opened.has(String(o.id)) || !!q;
+      const q2 = v => (Math.round(v * 100) / 100).toLocaleString('ru-RU');
+      const items = o => { const L = (byO.get(String(o.id)) || []).filter(hit); return L.length ? `<table style="margin:4px 0 6px;font-size:12px;box-shadow:none"><thead><tr><th>Товар</th><th>Бренд</th><th class="n">Кол-во</th><th class="n">Возврат</th><th class="n">Цена $</th><th class="n">Сумма $</th></tr></thead><tbody>${L.map(l => { const k = l.qty - l.ret; return `<tr><td>${esc(l.product)}${l.art ? ` <small class="mut">${esc(l.art)}</small>` : ''}${l.bonus ? ' ' + UI.pill('good', 'бонус') : ''}</td><td>${esc(l.brand)}</td><td class="n">${q2(l.qty)}</td><td class="n">${l.ret ? `<span class="neg">${q2(l.ret)}</span>` : '—'}</td><td class="n">${!l.bonus && k > 0 ? f(l.sum / k) : '—'}</td><td class="n"><b>${l.bonus ? '0' : f(l.sum)}</b></td></tr>`; }).join('')}</tbody></table>` : '<p class="mut" style="margin:4px 0">Товары этой накладной LINKO не отдал.</p>'; };
+      return `${head}${errMsg(D)}
+        <p style="margin:0 0 8px">${O.length} ${UI.plural(O.length, 'накладная', 'накладные', 'накладных')} на <b>$${f(tot)}</b>${q ? ` · с товаром «${esc(CARD.q)}»` : ''}</p>
+        ${O.length ? `<div class="tscroll no-xg" style="max-height:420px"><table><thead><tr><th>Накладная</th><th>Дата</th><th class="n">Сумма $</th><th class="n">Возврат</th><th class="n">Итого $</th><th>Статус</th><th class="n">Позиций</th><th></th></tr></thead><tbody>${O.map(o => { const n = (byO.get(String(o.id)) || []).length, op = isOpen(o); return `<tr data-oid="${esc(String(o.id))}" style="cursor:pointer"><td style="white-space:nowrap">${op ? '▾' : '▸'} <b>№${esc(String(o.id))}</b></td><td style="white-space:nowrap">${UI.dateRu(o.date)} <small class="mut">${esc(o.time || '')}</small></td><td class="n">${f(o.sum)}</td><td class="n">${o.ret > 0.005 ? `<span class="neg">${f(o.ret)}</span>` : '—'}</td><td class="n"><b>${f(net(o))}</b></td><td><small>${esc(LX.st2(o.status))}</small></td><td class="n">${n}</td><td>${o.date >= D.cf ? `<button class="btn gray sm" type="button" data-doc="${esc(String(o.id))}" title="Накладная: печать и картинка">📄</button>` : ''}</td></tr>${op ? `<tr><td colspan="8" style="padding:0 8px 4px 24px">${items(o)}</td></tr>` : ''}`; }).join('')}</tbody></table></div>` : '<p class="mut">Накладных за это время нет.</p>'}
+        ${TOP.length ? `<details style="margin-top:10px" ${CARD.topOpen ? 'open' : ''} id="cTop"><summary><b>Что берёт за это время</b> <span class="mut">(${TOP.length} ${UI.plural(TOP.length, 'товар', 'товара', 'товаров')})</span></summary><div class="tscroll" style="max-height:300px;margin-top:6px"><table><thead><tr><th>Товар</th><th>Бренд</th><th class="n">Кол-во</th><th class="n">Сумма $</th><th class="n">В накладных</th></tr></thead><tbody>${TOP.map(([p, t]) => `<tr><td>${esc(p)}</td><td>${esc(t.brand)}</td><td class="n">${q2(t.q)}</td><td class="n"><b>${f(t.s)}</b></td><td class="n">${t.n.size}</td></tr>`).join('')}</tbody></table></div></details>` : ''}`;
+    };
+    const bindPer = () => {
+      m.el.querySelectorAll('[data-per]').forEach(b => b.onclick = () => { const s = CARD.span(); CARD.per = b.dataset.per === 'custom' ? { mode: 'custom', from: s.from, to: s.to } : { mode: b.dataset.per }; draw(); });
+      const cf = $('#cpF', m.el), ct = $('#cpT', m.el);
+      if (cf) cf.onchange = () => { if (cf.value) { CARD.per.from = cf.value; draw(); } };
+      if (ct) ct.onchange = () => { if (ct.value) { CARD.per.to = ct.value; draw(); } };
+      const rt = $('#cRetry', m.el); if (rt) rt.onclick = e => { e.preventDefault(); for (const [k, j] of CARD.xc) if (j.err) CARD.xc.delete(k); draw(); };
+      const pc = $('#cPayCsv', m.el); if (pc) pc.onclick = () => { const D = CARD.data(name, ctx.k, () => {}); if (D.busy) return toast('Ещё загружается'); UI.csv(`оплаты-${name}-${D.from}-${D.to}`, [['Дата', 'Время', 'Сумма $', 'Как', 'Кто принял'], ...D.pays.slice().sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time)).map(p => [p.date, p.time || '', UI.c2 ? UI.c2(p.amount) : p.amount, p.bal ? 'карта / банк (по балансу LINKO)' : LX.pt(p.ptype || p.type), p.courier || p.by || ''])]); };
+      const ic = $('#cInvCsv', m.el); if (ic) ic.onclick = () => { const D = CARD.data(name, ctx.k, () => {}); if (D.busy) return toast('Ещё загружается'); const od = new Map(D.ords.map(o => [String(o.id), o])); UI.csv(`накладные-${name}-${D.from}-${D.to}`, [['Накладная', 'Дата', 'Товар', 'Артикул', 'Бренд', 'Кол-во', 'Возврат', 'Цена $', 'Сумма $', 'Бонус'], ...D.lines.slice().sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)).map(l => { const k = l.qty - l.ret; return [l.order, od.get(String(l.order))?.date || l.date, l.product, l.art, l.brand, l.qty, l.ret, !l.bonus && k > 0 ? Math.round(l.sum / k * 100) / 100 : '', Math.round(l.sum * 100) / 100, l.bonus ? 'да' : '']; })]); };
+      const iq = $('#cInvQ', m.el); if (iq) { iq.oninput = () => { clearTimeout(CARD._qT); CARD._qT = setTimeout(() => { CARD.q = iq.value; draw(); const n = $('#cInvQ', m.el); if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }, 350); }; }
+      const ia = $('#cInvAll', m.el); if (ia) ia.onclick = () => { if (CARD.opened.has('*')) CARD.opened.clear(); else CARD.opened.add('*'); draw(); };
+      const tp = $('#cTop', m.el); if (tp) tp.ontoggle = () => { CARD.topOpen = tp.open; };
+      m.el.querySelectorAll('tr[data-oid]').forEach(tr => tr.onclick = e => { if (e.target.closest('button,a')) return; const k = tr.dataset.oid; if (CARD.opened.has('*')) { CARD.opened.clear(); } else if (CARD.opened.has(k)) CARD.opened.delete(k); else CARD.opened.add(k); draw(); });
     };
     const draw = () => {
       const notes = NOTES.of(name), prom = NOTES.promises(d).filter(p => p.client === name);
-      const P = pts.slice(-30);
-      const daysTab = () => `        <h4 class="ch">По дням</h4>${P.length > 1 ? CH.columns(P.map(p => ({ label: UI.dm(p.date), values: [Math.max(0, p.ds), Math.max(0, p.dp)] })), [{ name: 'Купил', color: 'var(--c1)' }, { name: 'Оплатил', color: 'var(--c3)' }], { fmt: UI.fmt0, height: 200 }) : '<p class="mut">История появится после нескольких дней загрузок.</p>'}
-        ${P.length ? `<div class="tscroll" style="max-height:220px"><table><thead><tr><th>День</th><th class="n">Купил</th><th class="n">Оплатил</th><th class="n">Баланс на конец дня</th></tr></thead><tbody>${P.slice().reverse().map(p => `<tr><td>${UI.dateRu(p.date)}${p.first ? ' <small class="mut">(с начала периода)</small>' : ''}</td><td class="n">${p.ds ? f(p.ds) : '—'}</td><td class="n">${p.dp ? `<b class="pos">${f(p.dp)}</b>` : '—'}</td><td class="n ${p.b1 <= -0.5 ? 'neg' : ''}">${Math.abs(p.b1) < 0.5 ? '0' : f(p.b1)}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
-      const buyTab = () => `${typeof LX !== 'undefined' ? LX.card(name) : ''}`;
       const notesTab = () => `        <h4 class="ch">Заметки и обещания</h4>
         ${notes.length ? `<ul class="notes">${notes.map(n => { const pr = prom.find(p => p.at === n.at); return `<li><div><small class="mut">${new Date(n.at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</small> ${n.promise ? UI.pill(pr?.status === 'kept' ? 'good' : pr?.status === 'overdue' ? 'crit' : pr?.status === 'today' ? 'warn' : 'info', `обещал оплатить ${UI.dm(n.promise)}${n.sum ? ' $' + f(n.sum) : ''}${pr?.status === 'kept' ? ' · оплатил' : pr?.status === 'overdue' ? ' · просрочено' : ''}`) : ''}<div>${esc(n.text || '')}</div></div><button class="btn gray sm" data-ndel="${esc(n.at)}" aria-label="Удалить заметку">✕</button></li>`; }).join('')}</ul>` : '<p class="mut">Заметок нет. Запишите итог звонка или обещание оплатить — ИИ и сигналы будут это учитывать.</p>'}
         <h4 class="ch">Задания</h4>
         ${tasks.length ? `<ul class="notes">${tasks.map(t => `<li><div>${UI.pill(t.status === 'done' ? 'good' : t.status === 'overdue' ? 'crit' : 'info', t.status === 'done' ? 'выполнено' : t.status === 'overdue' ? 'просрочено' : 'в работе')} <b>${esc(t.kind)}</b>${t.target ? ' $' + f(t.target) : ''}${t.due ? ` до ${UI.dateRu(t.due)}` : ''}${t.fact ? ` · сделано $${f(t.fact)}` : ''}<div>${esc(t.text || '')}</div></div></li>`).join('')}</ul>` : '<p class="mut">Заданий по клиенту нет.</p>'}`;
-      const tabs = [['ord', `📦 Заказы и сроки${ORD.nlate ? ` <span class="pill crit">${ORD.nlate}</span>` : ''}`], ['pay', '💵 Оплаты'], ['days', '📈 По дням'], ['buy', '🛒 Покупки'], ['notes', '📝 Заметки и задания']];
+      const tabs = [['ord', `📦 Заказы и сроки${ORD.nlate ? ` <span class="pill crit">${ORD.nlate}</span>` : ''}`], ['pay', '💵 Оплаты'], ['inv', '🧾 Накладные'], ['notes', '📝 Заметки и задания']];
       if (!CARD.tab || !tabs.some(t => t[0] === CARD.tab)) CARD.tab = 'ord';
-      const body = { ord: ordTab, pay: payTab, days: daysTab, buy: buyTab, notes: notesTab }[CARD.tab]();
+      const body = { ord: ordTab, pay: payTab, inv: invTab, notes: notesTab }[CARD.tab]();
       $('#cBody', m.el).innerHTML = `<nav class="tabs" style="margin:14px 0 12px">${tabs.map(([k, t]) => `<a href="#" data-ctab="${k}" class="${CARD.tab === k ? 'on' : ''}">${t}</a>`).join('')}</nav>${body}`;
       m.el.querySelectorAll('[data-ctab]').forEach(a => a.onclick = e => { e.preventDefault(); CARD.tab = a.dataset.ctab; draw(); });
       const sp = $('#cShowPaid', m.el); if (sp) sp.onchange = () => { CARD.showPaid = sp.checked; draw(); };
       const cv = $('#cOrdCsv', m.el); if (cv) cv.onclick = () => CARD.csvOrders(name, ORD);
       const refresh = () => { ORD = CARD.calc(ctx); draw(); };
       m.el.querySelectorAll('[data-term]').forEach(b => b.onclick = () => CARD.termDialog(ORD.byId[b.dataset.term], name, c, refresh));
-      m.el.querySelectorAll('[data-doc]').forEach(b => b.onclick = () => { if (typeof INVO === 'undefined') return toast('Раздел «Накладные» не загружен — откройте его один раз'); const o = ORD.byId[b.dataset.doc]; INVO.orderCard(INVO.rowOf({ id: o.id, date: o.d, client: name, agent: c.agent || '', sum: o.s }), refresh); });
+      bindPer();
+      m.el.querySelectorAll('[data-doc]').forEach(b => b.onclick = () => { if (typeof INVO === 'undefined') return toast('Раздел «Накладные» не загружен — откройте его один раз'); const o = ORD.byId[b.dataset.doc]; if (!o) return toast('Эта накладная не найдена среди заказов периода'); INVO.orderCard(INVO.rowOf({ id: o.id, date: o.d, client: name, agent: c.agent || '', sum: o.s }), refresh); });
       m.el.querySelectorAll('[data-prom]').forEach(b => b.onclick = () => { const o = ORD.byId[b.dataset.prom]; noteDialog(`По заказу №${o.id} от ${UI.dm(o.d)}: `, o.left); });
       m.el.querySelectorAll('[data-ndel]').forEach(b => b.onclick = () => { if (confirm('Удалить заметку?')) { NOTES.del(name, b.dataset.ndel); draw(); } });
     };
