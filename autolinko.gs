@@ -307,7 +307,7 @@ function live_(snap) {
     }
   } catch (e) { Logger.log('Кабинет, долги: ' + mask_(e.message || e)); }
   // 3) сегодняшний первый отчёт и штраф
-  if (snap.disc) try {
+  if (snap.disc && !snap.disc.gps) try { // snap.disc.gps — начало дня по GPS: его считает CRM, время LINKO здесь не подставляется
     const X = read('linko-extra.json'), words = s => String(s || '').toLowerCase().split(/\s+/).filter(String).sort().join(' ');
     const me = words(snap.agent), w = X && X.data && (X.data.workday || []).filter(r => words([r.first_name, r.second_name].join(' ')) === me)[0];
     const t = w && String(w['first_done_task_time.date'] || ''), today = Utilities.formatDate(new Date(), CFG.TZ, 'yyyy-MM-dd');
@@ -1335,7 +1335,7 @@ function discNotify_() {
   const mm = s => (s && /^\d{2}:\d{2}/.test(s) ? Number(s.slice(0, 2)) * 60 + Number(s.slice(3, 5)) : null);
   const now = Number(Utilities.formatDate(t, CFG.TZ, 'H')) * 60 + Number(Utilities.formatDate(t, CFG.TZ, 'm'));
   const r = ghRaw_('disc-rules.json'); if (r.code !== 200) return;
-  const R = JSON.parse(r.text); if (!R || R.notify === false) return;
+  const R = JSON.parse(r.text); if (!R || (R.tell === undefined ? R.notify : R.tell) === false) return;
   const start = mm(R.start || '09:00'), auto = mm(R.autoAbs);
   if (start === null || now < start || now > 16 * 60) return; // LINKO is asked from the start of the day until 16:00
   const today = Utilities.formatDate(t, CFG.TZ, 'yyyy-MM-dd'), P = PropertiesService.getScriptProperties(), key = 'discsent_' + today;
@@ -1344,6 +1344,7 @@ function discNotify_() {
   const words = s => String(s || '').toLowerCase().split(/\s+/).filter(String).sort().join(' '), alias = {};
   Object.keys(R.alias || {}).forEach(k => { alias[words(k)] = R.alias[k]; });
   const marks = (R.marks || {})[today] || {}, f0 = n => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ' '), late = [], miss = [];
+  const gps = !!R.gpsFrom && today >= R.gpsFrom; // опоздания считаются по выезду из дома (GPS): о них агентам пишет CRM (disc.js tellLate)
   let changed = false;
   const tell = (k, agent, text) => { if (sent[k]) return; sent[k] = 1; changed = true; const ch = (R.chats || {})[agent]; if (ch) try { instTg_(ch, text); } catch (e) { Logger.log('Дисциплина, агенту ' + agent + ': ' + mask_(e.message || e)); } };
   all_('staff/working_day/?begin_date=' + today + '&end_date=' + today + '&page=1&page_size=200').forEach(w => {
@@ -1352,11 +1353,11 @@ function discNotify_() {
     const fr = String(get2_(w, 'first_done_task_time.date') || ''), first = fr.slice(0, 10) === today ? fr.slice(11, 16) : '', plan = n_(w.total_tasks_by_market);
     if (first) {
       const lm = Math.max(0, mm(first) - start);
-      if (lm > 0) {
+      if (lm > 0 && !gps) {
         late.push(agent + ' — ' + first + ' (' + lm + ' мин)');
         tell('l_' + agent, agent, '⏰ ' + agent + ', первый фотоотчёт сегодня в ' + first + ', начало рабочего дня — ' + R.start + '.\nОпоздание ' + lm + ' мин' + (R.fine ? ', штраф ' + f0(lm * R.fine) + ' сум' : '') + '.\nЕсли была причина — отправьте заявку в кабинете: «Дисциплина» → «📝 Отсутствие».');
       }
-      if (sent['a_' + agent]) tell('b_' + agent, agent, '✅ Первый фотоотчёт получен в ' + first + ' — невыход снят, считается опоздание.');
+      if (sent['a_' + agent]) tell('b_' + agent, agent, '✅ Первый фотоотчёт получен в ' + first + ' — невыход снят' + (gps ? '.' : ', считается опоздание.'));
     } else if (auto !== null && now >= auto && plan > 0) {
       miss.push(agent);
       tell('a_' + agent, agent, '❗ ' + agent + ', сегодня до ' + R.autoAbs + ' нет первого фотоотчёта — день отмечен как невыход.\nЕсли есть причина — отправьте заявку в кабинете: «Дисциплина» → «📝 Отсутствие».');
@@ -1366,7 +1367,7 @@ function discNotify_() {
   if (auto !== null && now >= auto && !sent.sum) {
     sent.sum = 1; changed = true;
     const me = R.me || CFG.TG_CHAT;
-    if (me && (late.length || miss.length)) try { instTg_(me, '📋 Явка на ' + R.autoAbs + ', ' + today.slice(8, 10) + '.' + today.slice(5, 7) + '\n' + (miss.length ? '❗ Нет отчёта — невыход: ' + miss.join(', ') : '✓ Невыходов нет') + (late.length ? '\n⏰ Опоздали: ' + late.join('; ') : '\n✓ Опозданий нет') + '\nПодробно: CRM → Агенты → Дисциплина'); } catch (e) { Logger.log('Дисциплина, вам: ' + mask_(e.message || e)); }
+    if (me && (late.length || miss.length)) try { instTg_(me, '📋 Явка на ' + R.autoAbs + ', ' + today.slice(8, 10) + '.' + today.slice(5, 7) + '\n' + (miss.length ? '❗ Нет отчёта — невыход: ' + miss.join(', ') : '✓ Невыходов нет') + (late.length ? '\n⏰ Опоздали: ' + late.join('; ') : gps ? '\n⏰ Опоздания — по GPS, смотрите в CRM' : '\n✓ Опозданий нет') + '\nПодробно: CRM → Агенты → Дисциплина'); } catch (e) { Logger.log('Дисциплина, вам: ' + mask_(e.message || e)); }
   }
   if (changed) P.setProperty(key, JSON.stringify(sent));
 }

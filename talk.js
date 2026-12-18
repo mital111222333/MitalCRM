@@ -34,10 +34,10 @@ const TALK = {
       if (g.kind === 'new') { const n = NP.model()?.list.filter(x => x.agent === agent && x.status === 'ok' && TALK.inRange(x.metAt, from, end)).length || 0; return fin(n, g.target, `${n} из ${g.target}`); }
       if (g.kind === 'wake') { const n = WK.cfg().list.filter(r => r.agent === agent).map(r => WK.status(r)).filter(s => s.st === 'back' && TALK.inRange(s.buy.date, from, end)).length; return fin(n, g.target, `${n} из ${g.target}`); }
       if (g.kind === 'late' || g.kind === 'route') {
-        const c = DS.cfg(), start = DS.mins(c.start || '09:00'), log = Object.keys(c.days).filter(d => TALK.inRange(d, from, end)).map(d => ({ d, ...(c.days[d][agent] || {}) })).filter(x => x.first || x.plan);
+        const c = DS.cfg(), start = DS.mins(c.start || '09:00'), log = Object.keys(c.days).filter(d => TALK.inRange(d, from, end)).map(d => ({ d, ...(c.days[d][agent] || {}), t: DS.begin(d, agent).t })).filter(x => x.first || x.plan);
         if (g.kind === 'late') {
-          const late = log.filter(x => x.first && DS.mins(x.first) > start);
-          if (late.length) return { st: 'fail', txt: `опоздания: ${late.map(x => UI.dm(x.d) + ' ' + x.first).join(', ')}` };
+          const late = log.filter(x => x.t && DS.mins(x.t) > start);
+          if (late.length) return { st: 'fail', txt: `опоздания: ${late.map(x => UI.dm(x.d) + ' ' + x.t).join(', ')}` };
           return { st: over ? 'done' : 'wait', txt: `пока без опозданий (дней в журнале: ${log.length})` };
         }
         const P = log.reduce((s, x) => s + (x.plan || 0), 0), D = log.reduce((s, x) => s + (x.done || 0), 0), pct = P ? Math.round(D / P * 100) : 0;

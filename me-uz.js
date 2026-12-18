@@ -44,6 +44,7 @@ window.ME_UZ = [
   ['Маршрут на сегодня', 'Bugungi marshrut'], ['точек', 'nuqta'], ['открыть', 'ochish'],
   ['Очередь сбора:', 'Undiruv navbati:'], ['должников —', 'qarzdor —'], ['открыть и отметить результат', 'ochib natijani belgilash'],
   ['Открытых заданий:', 'Ochiq topshiriqlar:'], ['есть просроченные', 'muddati oʻtganlari bor'],
+  ['Выехать из дома (по GPS) — до', 'Uydan yoʻlga chiqish (GPS boʻyicha) — soat'], ['выехали в', 'yoʻlga chiqdingiz:'], ['ещё не выехали', 'hali yoʻlga chiqmadingiz'], ['выезд по GPS до', 'GPS boʻyicha chiqish soat'], ['Начало дня', 'Kun boshlanishi'],
   ['Первый фотоотчёт в LINKO — до', 'LINKO dagi birinchi fotohisobot — soat'], ['иначе штраф', 'aks holda jarima'], ['сум за минуту', 'soʻm har daqiqaga'],
   ['Продано', 'Sotildi'], ['план не задан', 'reja belgilanmagan'], ['пул не задан', 'pul belgilanmagan'], ['Собрано', 'Yigʻildi'], ['пул', 'pul'], ['план', 'reja'],
   ['Долг ваших клиентов', 'Mijozlaringiz qarzi'], ['должников', 'qarzdorlar'], ['Место в рейтинге', 'Reytingdagi oʻrin'], ['вы лидер — держите темп 💪', 'siz yetakchisiz — surʼatni saqlang 💪'],

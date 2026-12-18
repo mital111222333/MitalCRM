@@ -72,7 +72,7 @@ const PAY = {
   finesOf(name, from, end) {
     if (typeof DS === 'undefined') return { sum: 0, min: 0 };
     const c = DS.cfg(), start = DS.mins(c.start || '09:00'); let min = 0;
-    for (let t = Date.parse(from + 'T12:00:00'), e = Date.parse(end + 'T12:00:00'); t <= e; t += 864e5) { const d = UI.localDate(t), x = c.days[d]?.[name]; if (x?.first) min += DS.lateFor(d, name, x.first, start); }
+    for (let t = Date.parse(from + 'T12:00:00'), e = Date.parse(end + 'T12:00:00'); t <= e; t += 864e5) { const d = UI.localDate(t), x = c.days[d]?.[name]; if (x && !DS.away(DS.eff(d, name, x).st)) min += DS.late(d, name, x, start); }
     return { min, sum: min * (Number(c.fine) || 0) };
   },
 

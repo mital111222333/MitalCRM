@@ -52,7 +52,7 @@ const BOTSNAP = {
     if (typeof DS === 'undefined' || !LX.has()) return null;
     const m = DS.model(), c = DS.cfg(), t0 = UI.localDate(Date.now()), start = DS.mins(c.start || '09:00');
     const ST = k => DS.ST[k]?.t || k || '';
-    const days = (a, list) => list.map(x => ({ day: x.day, first: x.first || '', last: x.last || '', status: ST(x.st), auto: !!x.auto, late_min: x.first ? DS.lateFor(x.day, a, x.first, start) : 0, early_min: DS.earlyMin(x.day, a, x), visits_plan: x.plan || 0, visits_done: x.done || 0 }));
+    const days = (a, list) => list.map(x => ({ day: x.day, first: DS.begin(x.day, a, x).t, start_source: DS.begin(x.day, a, x).src === 'gps' ? 'выезд по GPS' : 'первый отчёт LINKO', linko_first: x.first || '', last: x.last || '', status: ST(x.st), auto: !!x.auto, late_min: DS.late(x.day, a, x, start), early_min: DS.earlyMin(x.day, a, x), visits_plan: x.plan || 0, visits_done: x.done || 0 }));
     const ahead = {};
     for (const [day, by] of Object.entries(c.abs || {})) if (day >= t0) for (const [a, st] of Object.entries(by || {})) (ahead[a] ||= []).push({ day, status: ST(st) });
     return {

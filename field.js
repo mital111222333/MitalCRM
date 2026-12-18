@@ -262,7 +262,7 @@ const FIELD = {
       const r = D.rows.find(x => x.device_id === a.id && x.day === day); if (!r) return '';
       const g = FIELD.agg([r]), L = r.linko || {}, last = (r.stops || []).filter(FIELD.isClient);
       return `<button type="button" class="fd-ac past" data-fda="${esc(a.id)}" data-day="${day}">
-        <span class="fd-ac-top"><span class="fd-av" aria-hidden="true">${FIELD.initials(a.name)}</span><span class="fd-ac-name"><b>${esc(a.name)}</b>${a.linko ? `<small>${esc(a.linko)}</small>` : ''}</span><span class="fd-pill">${r.home_out ? FIELD.hm(r.home_out) : FIELD.hm(r.first_at)}–${r.home_in ? FIELD.hm(r.home_in) : FIELD.hm(r.last_at)}</span></span>
+        <span class="fd-ac-top"><span class="fd-av" aria-hidden="true">${FIELD.initials(a.name)}</span><span class="fd-ac-name"><b>${esc(a.name)}</b>${a.linko ? `<small>${esc(a.linko)}</small>` : ''}</span><span class="fd-pill">${typeof DS !== 'undefined' && DS.leave(r) ? DS.hmT(DS.leave(r)) : r.home_out ? FIELD.hm(r.home_out) : FIELD.hm(r.first_at)}–${r.home_in ? FIELD.hm(r.home_in) : FIELD.hm(r.last_at)}</span></span>
         ${FIELD.miniLine(r, false)}
         <span class="fd-ac-stats">${L.plan ? FIELD.ring(L.done || 0, L.plan) : ''}
           <span class="fd-sts"><span class="fd-st"><b>${g.visits}</b><small>визитов</small></span>
