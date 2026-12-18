@@ -233,6 +233,13 @@ table.xg thead th.dr{box-shadow:inset -3px 0 0 var(--c1,#2a9d8f)}
 table.xg tbody{user-select:none}
 table.xg tbody td.xs{background-color:color-mix(in srgb,#3b82f6 22%,var(--card))!important}
 table.xg tbody td.xa{outline:2px solid #3b82f6;outline-offset:-2px}
+.an-dates{display:inline-flex;flex-wrap:wrap;gap:8px;align-items:center}
+.an-d{display:inline-flex;align-items:center;gap:8px;min-height:36px;padding:0 12px;border-radius:99px;border:1px solid transparent;background:var(--fill);color:var(--text);font-size:14px;cursor:pointer}
+.an-d span{color:var(--text-2,var(--muted));white-space:nowrap}.an-d.on{border-color:var(--tint,var(--c1))}.an-d:focus-within{outline:2px solid var(--tint,var(--c1));outline-offset:1px}
+.an-d input{width:auto!important;min-width:0;min-height:0!important;margin:0!important;padding:0!important;border:0!important;background:transparent!important;box-shadow:none!important;outline:none;color:inherit;font:inherit;font-weight:600;cursor:pointer}
+[data-theme=dark] .an-d input{color-scheme:dark}.an-d input::-webkit-calendar-picker-indicator{display:none}
+@media (max-width:700px){.an-dates{gap:6px}.an-d{padding:0 10px;gap:5px;font-size:13px}}
+.an-note{margin:0 0 8px;font-size:13px}
 .xg-wrap:focus{outline:none}
 .xg-status{display:flex;flex-wrap:wrap;gap:4px 16px;justify-content:space-between;align-items:center;padding:6px 4px 0;font-size:12px;min-height:22px}
 .xg-status #xgSum{font-weight:600;font-variant-numeric:tabular-nums}
@@ -253,7 +260,54 @@ function xgOpen(pop, anchor) {
 let xgKeep = null, xgNext = null;
 
 // ---------- Дебиторка ----------
-let repDebt = { agent: '', bucket: '', f: {}, sort: { k: 'score', dir: -1 }, selName: '' };
+let repDebt = { agent: '', f: {}, sort: { k: 'score', dir: -1 }, selName: '' };
+// «Аналитика», свои даты («От» — «До»): what every client bought, returned and paid on exactly these days and his debt at the end of the last one.
+// LINKO itself counts it (the same «Баланс клиентов» request as the auto-loader's, for any dates), so it equals LINKO to the cent. Memory only.
+// No LINKO key on the device or LINKO is silent — the orders / payments / balances saved in the CRM, and the page says so.
+const REPDATES = {
+  from: '', to: '', cache: new Map(), // from '' — the plan period, as everywhere in the CRM
+  on: () => !!(REPDATES.from && REPDATES.to),
+  ok: v => /^20[2-9]\d-\d\d-\d\d$/.test(v || '') && v <= REP.today(),
+  ru: (a, b) => (a === b ? UI.dateRu(a) : `${UI.dateRu(a)} — ${UI.dateRu(b)}`),
+  async linko(from, to) {
+    const q = `stats/client_balances_expanded/?only_out_stock=False&is_only_delivered=False&last_status=False&exclude_closed_clients=false&only_payment_with_invoice=false&begin_date=${from}&end_date=${to}&page=1&page_size=500`;
+    let list; try { list = await LIVE.rows(q); } catch (e) { if (e.auth) throw e; list = await LIVE.rows(q); } // an old period may be slow the first time
+    const m = new Map(), n = v => Number(v) || 0;
+    for (const c of list) {
+      const u = (c?.currencies || []).find(x => String(x.name || '').toUpperCase() === 'USD'), k = LX.norm(c?.name); if (!u || !k) continue;
+      const x = m.get(k) || m.set(k, { name: c.name, sold: 0, ret: 0, paid: 0, b1: 0 }).get(k);
+      x.sold += Math.abs(n(u.order)); x.ret += n(u.order_return); x.paid += n(u.payment); x.b1 += n(u.end_balance);
+    }
+    if (!m.size) throw new Error('LINKO вернул пустой баланс');
+    return { m, debt: true, note: '' };
+  },
+  saved(from, to, why) {
+    const base = PULSE.base(), z = to < base ? to : PULSE.add(base, -1), B = from < base ? PULSE.fromBalances(from, z) : { rows: [] };
+    if (B.bad) throw new Error(`${why}, а в CRM не за все эти дни есть сохранённые балансы`);
+    const m = new Map(), f = { pay: 'paid', ord: 'sold', ret: 'ret' };
+    for (const r of B.rows.concat(to >= base ? PULSE.now().filter(x => x.d >= from && x.d <= to) : [])) {
+      const k = LX.norm(r.client), x = m.get(k) || m.set(k, { name: r.client, sold: 0, ret: 0, paid: 0 }).get(k); x[f[r.k]] += r.sum;
+    }
+    return { m, debt: false, note: `${why} — посчитано по данным, сохранённым в CRM, возможны расхождения с LINKO${B.gap ? '; если в какой-то день баланс не загружался, его сумма попала в следующий день' : ''}. «Долг» — на сегодня` };
+  },
+  // { busy } while LINKO is answering, { m, debt, note } when ready, { err } when there is nothing to show
+  get(from, to) {
+    const key = from + '|' + to; let j = REPDATES.cache.get(key);
+    const ttl = j?.err || j?.note ? 60000 : to >= REP.today() ? 2 * 60000 : 15 * 60000;
+    if (j && (j.run || Date.now() - j.at < ttl)) return j;
+    j = REPDATES.cache.get(key) || { busy: true }; REPDATES.cache.set(key, j);
+    const job = j; // figures already on screen stay there while fresh ones are on the way
+    job.run = (async () => {
+      let x;
+      try {
+        if (!LIVE.key()) x = REPDATES.saved(from, to, 'На этом устройстве нет ключа LINKO');
+        else try { x = await REPDATES.linko(from, to); } catch (e) { if (job.m && job.debt) return; x = REPDATES.saved(from, to, `LINKO не ответил (${e.message || e})`); }
+      } catch (e) { x = { m: null, err: String(e.message || e), note: '' }; }
+      Object.assign(job, { err: '' }, x);
+    })().finally(() => { job.busy = false; job.run = null; job.at = Date.now(); });
+    return job;
+  },
+};
 // «Аналитика» (Деньги → Аналитика): все клиенты в одной таблице с фильтрами и правкой
 REP.anShell = (el, d) => {
   el.innerHTML = `<div class="page-head"><div><h2>Аналитика</h2><div class="sub">${d.empty ? 'Нет загруженных данных' : `Все клиенты в одной таблице · данные на <b>${UI.dateRu(d.upload.taken_at)}</b> · период ${UI.dateRu(d.upload.period_from)} — ${UI.dateRu(d.upload.period_to)} · суммы в долларах`}</div></div><div class="actions no-print"><button class="btn gray" id="rRem">🔔 Напоминания</button><button class="btn gray" id="rCsv">⬇ Excel (CSV)</button></div></div><div id="repBody"></div>`;
@@ -269,7 +323,12 @@ REP.debt = async (el, mode) => {
   const sumB = (list, b) => list.filter(c => c.bucket === b).reduce((s, c) => s + c.debt, 0);
   const total = debtors.reduce((s, c) => s + c.debt, 0), old = sumB(debtors, 'b60') + sumB(debtors, 'b99'), never = debtors.filter(c => !c.lastPay).reduce((s, c) => s + c.debt, 0);
   const agents = d.agents.map(a => a.agent);
-  const list = d.clients.filter(c => (!S.agent || c.agent === S.agent) && (!S.bucket || c.bucket === S.bucket)).sort((a, b) => b.score - a.score);
+  const list = d.clients.filter(c => (!S.agent || c.agent === S.agent)).sort((a, b) => b.score - a.score);
+  // «От» — «До»: the plan period by default; other dates change «Продано», «Возврат», «Собрано» and «Долг», the plans stay of the plan period
+  const RD = REPDATES, per0 = [d.upload.period_from, d.upload.taken_at], own = mode === 'grid' && RD.on(), RX = own ? RD.get(RD.from, RD.to) : null;
+  const [dA, dB] = own ? [RD.from, RD.to] : per0, zero = { sold: 0, ret: 0, paid: 0, b1: 0 };
+  const fact = (c, k) => (!own ? c[k] || 0 : RX.m ? (RX.m.get(LX.norm(c.name)) || zero)[k] || 0 : null); // null — not known (yet)
+  const debtOf = c => { if (!own || (RX.m && !RX.debt)) return c.debt; const b = fact(c, 'b1'); return b === null ? null : Math.max(0, -b); };
   // overpayments (client paid ahead) are the other side of the balance
   const ahead = d.clients.filter(c => c.b1 > 0).reduce((s, c) => s + c.b1, 0);
   const planHtml = () => `<div class="kpis">
@@ -291,7 +350,8 @@ REP.debt = async (el, mode) => {
     ${UI.panel('Весь долг по сроку', CH.hbars(REP.BUCKETS.map(([k, n, color]) => ({ label: n, value: sumB(debtors, k), color, sub: `${debtors.filter(c => c.bucket === k).length} кл.` })), { fmt: UI.fmt0 }), { cls: 'w5' })}
   </div>`;
   const HINT = 'Как в Excel:\n• Название столбца — фильтр и сортировка. Перетащите заголовок — столбец встанет в другое место. Потяните за правый край заголовка — ширина (двойной клик — вернуть).\n• Выделите ячейки мышкой (или Shift + стрелки) — внизу сумма, среднее, мин и макс. Ctrl+C — скопировать в Excel.\n• Стрелки — ходить по ячейкам, Enter — править (Агент, План продаж, План сбора, Дата оплаты, Ещё оплатит, Заметка), Esc — отмена.\n• «Столбцы» — показать или скрыть, порядок; «Вид» — готовые и свои наборы столбцов и фильтров.\n• Красная дата — уже прошла. «Остаток клиента» = план сбора минус собрано.';
-  const gridHtml = () => `    ${UI.panel('Все клиенты', `<div class="bar">${REP.agentFilter(d, S.agent)}<select id="rB" aria-label="Срок"><option value="">Любой срок</option>${REP.BUCKETS.map(([k, n]) => `<option value="${k}" ${k === S.bucket ? 'selected' : ''}>${n}</option>`).join('')}</select><select id="xgView" aria-label="Вид таблицы" title="Готовые и ваши наборы столбцов и фильтров"></select><button class="btn gray sm" id="xgCols" type="button">▦ Столбцы</button><span class="spacer"></span><button class="btn gray sm" id="xgReset" style="display:none">✕ Снять все фильтры</button><button class="btn gray sm" id="xgHelp" type="button" title="${esc(HINT)}" aria-label="Подсказка">?</button></div>
+  const gridHtml = () => `    ${UI.panel('Все клиенты', `<div class="bar">${REP.agentFilter(d, S.agent)}<span class="an-dates" role="group" aria-label="За какие дни">${[['rFrom', 'От', dA], ['rTo', 'До', dB]].map(([id, t, v]) => `<label class="an-d${own ? ' on' : ''}"><span>📅 ${t}</span><input type="date" id="${id}" value="${v}" min="2020-01-01" max="${REP.today()}" aria-label="${t} какого дня"></label>`).join('')}${own ? '<button class="btn gray sm" id="rPer" type="button" title="Вернуть текущий период плана">✕ Этот период</button>' : ''}</span><select id="xgView" aria-label="Вид таблицы" title="Готовые и ваши наборы столбцов и фильтров"></select><button class="btn gray sm" id="xgCols" type="button">▦ Столбцы</button><span class="spacer"></span><button class="btn gray sm" id="xgReset" style="display:none">✕ Снять все фильтры</button><button class="btn gray sm" id="xgHelp" type="button" title="${esc(HINT)}" aria-label="Подсказка">?</button></div>
+      ${own ? `<p class="an-note mut" role="status">${RX.err ? `<span class="neg">⚠ ${esc(RX.err)}.</span> Выберите другие даты.` : RX.m ? `Продано, возврат, собрано${RX.debt ? ' и долг на конец' : ''} — за <b>${RD.ru(dA, dB)}</b>. Планы и остаток клиента — за текущий период.${RX.note ? ` <span class="neg">⚠ ${esc(RX.note)}.</span>` : ''}` : `⏳ Беру из LINKO ${RD.ru(dA, dB)}…`}</p>` : ''}
       <div class="xg-wrap" id="xgW" tabindex="0"></div>
       <div class="xg-status"><span id="xgInfo" class="mut"></span><span id="xgSum"></span></div>`, { cls: 'w12' })}
 `;
@@ -307,17 +367,18 @@ REP.debt = async (el, mode) => {
   const firstDate = c => PAYPLAN.of(c.name)[0]?.d || '';
   const kNum = (col, fmt = f) => c => { const v = col.v(c); return v === null ? [[EMPTY, -Infinity]] : [[fmt(v), v]]; };
   const kText = col => c => { const v = String(col.v(c) ?? '').trim(); return v ? [[v, v.toLowerCase()]] : [[EMPTY, '']]; };
+  const fx = (v, show) => (v === null ? `<span class="ph">${RX?.err ? '—' : '…'}</span>` : show(v));
   const COLS = [
     { k: 'name', t: 'Клиент', kind: 'text', v: c => c.name },
     { k: 'agent', t: 'Агент', kind: 'text', v: c => c.agent, edit: 'agent' },
-    { k: 'debt', t: 'Долг', kind: 'num', v: c => c.debt, tot: true, cell: c => `<b>${f(c.debt)}</b>` },
+    { k: 'debt', t: 'Долг', kind: 'num', v: debtOf, tot: true, cell: c => fx(debtOf(c), v => `<b>${f(v)}</b>`) },
     { k: 'pay', t: 'Посл. оплата', kind: 'num', v: c => (c.lastPay ? c.payDays : null), kfmt: v => `${v} дн. назад`, cell: c => (c.lastPay ? `${UI.dm(c.lastPay)}<small class="mut"> · ${c.payDays} дн.</small>` : `<span class="neg" title="Оплат нет с ${UI.dateRu(d.hist.since)}">нет</span>`) },
     { k: 'buy', t: 'Посл. покупка', kind: 'num', v: c => (c.lastBuy ? c.buyDays : null), kfmt: v => `${v} дн. назад`, cell: c => (c.lastBuy ? `${UI.dm(c.lastBuy)}<small class="mut"> · ${c.buyDays} дн.</small>` : `<span class="mut" title="Покупок нет с ${UI.dateRu(d.hist.since)}">нет</span>`) },
     { k: 'plan', t: 'План продаж', kind: 'num', v: c => c.plan || 0, tot: true, edit: 'num', field: 'plan', cell: c => (c.plan ? f(c.plan) : '<span class="ph">—</span>') },
-    { k: 'sold', t: 'Продано', kind: 'num', v: c => c.sold || 0, tot: true, cell: c => f(c.sold) },
-    { k: 'ret', t: 'Возврат', kind: 'num', v: c => c.ret || 0, tot: true, cell: c => (c.ret ? `<span class="neg">${f(c.ret)}</span>` : '<span class="ph">—</span>') },
+    { k: 'sold', t: 'Продано', kind: 'num', v: c => fact(c, 'sold'), tot: true, cell: c => fx(fact(c, 'sold'), f) },
+    { k: 'ret', t: 'Возврат', kind: 'num', v: c => fact(c, 'ret'), tot: true, cell: c => fx(fact(c, 'ret'), v => (v ? `<span class="neg">${f(v)}</span>` : '<span class="ph">—</span>')) },
     { k: 'pool', t: 'План сбора', kind: 'num', v: c => c.pool || 0, tot: true, edit: 'num', field: 'pool', cell: c => (c.pool ? f(c.pool) : '<span class="ph">—</span>') },
-    { k: 'paid', t: 'Собрано', kind: 'num', v: c => c.paid || 0, tot: true, cell: c => `<b>${f(c.paid)}</b>` },
+    { k: 'paid', t: 'Собрано', kind: 'num', v: c => fact(c, 'paid'), tot: true, cell: c => fx(fact(c, 'paid'), v => `<b>${f(v)}</b>`) },
     { k: 'left', t: 'Остаток клиента', kind: 'num', v: c => (c.pool ? Math.max(0, c.pool - c.paid) : null), tot: true,
       // more left to collect than the client owes at all (a return or a too big План сбора): such a plan cannot be met — shown, not hidden
       cell: c => { const l = c.pool ? Math.max(0, c.pool - c.paid) : 0; return c.pool ? (l ? `<b class="neg">${f(l)}</b>${l > c.debt + 0.5 ? `<br><small class="mut" title="План сбора больше, чем клиент должен: остаток ${f(l)}, а долг всего ${f(c.debt)}. Проверьте «План сбора».">⚠ долг ${f(c.debt)}</small>` : ''}` : UI.pill('good', 'закрыт', '✓')) : '—'; } },
@@ -392,10 +453,10 @@ REP.debt = async (el, mode) => {
     const mx = {}; if (L.bars) for (const k of Object.keys(BARS)) { const col = COLS.find(x => x.k === k); mx[k] = Math.max(0, ...cur.map(c => col.v(c) || 0)); }
     const bar = (col, c) => { if (!L.bars || !mx[col.k]) return ''; const v = col.v(c) || 0; if (v <= 0) return ''; const p = Math.max(2, Math.round(v / mx[col.k] * 100)); return ` style="background-image:linear-gradient(90deg,color-mix(in srgb,${BARS[col.k]} 26%,transparent) ${p}%,transparent ${p}%)"`; };
     tb.innerHTML = cur.slice(0, MAX).map((c, i) => `<tr data-n="${esc(c.name)}" class="${S.selName === c.name ? 'sel' : ''}"><td class="rn">${i + 1}</td>${VC.map((col, j) => `<td data-k="${col.k}" class="${j === 0 ? 'c1' : ''} ${col.kind === 'num' ? 'n' : ''} ${col.edit ? 'ed' : ''}"${bar(col, c)}>${j === 0 ? `<a class="clink" data-client="${esc(c.name)}">${esc(c.name)}</a>` : col.cell ? col.cell(c) : esc(String(col.v(c) ?? ''))}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${VC.length + 1}" class="mut" style="padding:18px;text-align:center">По фильтрам никого нет</td></tr>`;
-    for (const col of VC) $(`[data-t="${col.k}"]`, wrap).textContent = col.tot ? f(cur.reduce((a, c) => a + ((col.vt ? col.vt(c) : col.v(c)) || 0), 0)) : '';
+    for (const col of VC) $(`[data-t="${col.k}"]`, wrap).textContent = col.tot && !(own && !RX.m && ['debt', 'sold', 'ret', 'paid'].includes(col.k)) ? f(cur.reduce((a, c) => a + ((col.vt ? col.vt(c) : col.v(c)) || 0), 0)) : '';
     $('tfoot td:nth-child(2)', wrap).textContent = `Итого · ${cur.length}`;
     wrap.querySelectorAll('thead th[data-k]').forEach(th => { const k = th.dataset.k; th.classList.toggle('fa', !!S.f[k]); th.querySelector('.si').textContent = S.sort.k === k ? (S.sort.dir > 0 ? ' ▲' : ' ▼') : ''; });
-    $('#xgInfo', body).textContent = `Показано ${cur.length} из ${list.length}${cur.length > MAX ? ` (на экране первые ${MAX})` : ''} · долг $${f(cur.reduce((a, c) => a + c.debt, 0))} · остаток клиентов $${f(cur.reduce((a, c) => a + (c.pool ? Math.max(0, c.pool - c.paid) : 0), 0))} · вписано $${f(cur.reduce((a, c) => a + sum0(c), 0))}`;
+    $('#xgInfo', body).textContent = `Показано ${cur.length} из ${list.length}${cur.length > MAX ? ` (на экране первые ${MAX})` : ''} · ${own && !RX.m ? '' : `долг $${f(cur.reduce((a, c) => a + debtOf(c), 0))} · `}${own && RX.m ? `за ${RD.ru(dA, dB)}: продано $${f(cur.reduce((a, c) => a + fact(c, 'sold'), 0))}, собрано $${f(cur.reduce((a, c) => a + fact(c, 'paid'), 0))} · ` : ''}остаток клиентов $${f(cur.reduce((a, c) => a + (c.pool ? Math.max(0, c.pool - c.paid) : 0), 0))} · вписано $${f(cur.reduce((a, c) => a + sum0(c), 0))}`;
     $('#xgInfo', body).title = `пул − собрано = $${f(cur.reduce((a, c) => a + (c.pool || 0) - (c.paid || 0), 0))}: разница с остатком — переплаты и оплаты вне плана`;
     $('#xgReset', body).style.display = Object.keys(S.f).length ? '' : 'none';
     viewSel(); sel = null; paintSel(); fit();
@@ -655,8 +716,29 @@ REP.debt = async (el, mode) => {
   if (xgKeep) { wrap.scrollTop = xgKeep.t; wrap.scrollLeft = xgKeep.l; xgKeep = null; }
   if (xgNext) { const nx = xgNext; xgNext = null; const tr = [...tb.rows].find(r => r.dataset.n === nx.name), td = tr && tr.querySelector(`td[data-k="${nx.k}"]`); if (td) { td.scrollIntoView?.({ block: 'nearest' }); td.click(); } }
   $('#repAg', body).onchange = e => { S.agent = e.target.value; REP.debt(el, 'grid'); };
-  $('#rB', body).onchange = e => { S.bucket = e.target.value; REP.debt(el, 'grid'); };
-  $('#rCsv', el).onclick = () => UI.csv(`аналитика-${d.upload.taken_at}.csv`, [['Клиент', 'Агент', 'Долг $', 'Последняя оплата', 'Дней без оплаты', 'Последняя покупка', 'Срок долга', 'План продаж', 'Продано', 'Возврат', 'План сбора', 'Собрано', 'Остаток клиента', 'Дата оплаты → сумма', 'Ещё оплатит всего', 'Заметка'], ...cur.map(c => { const pl = PAYPLAN.of(c.name); return [c.name, c.agent, Math.round(c.debt), c.lastPay ? UI.dateRu(c.lastPay) : 'не платил', c.payDays ?? '', c.lastBuy ? UI.dateRu(c.lastBuy) : '', REP.BUCKETS.find(b => b[0] === c.bucket)?.[1] || '', Math.round(c.plan || 0), Math.round(c.sold), Math.round(c.ret || 0), Math.round(c.pool || 0), Math.round(c.paid), c.pool ? Math.round(Math.max(0, c.pool - c.paid)) : '', pl.map(x => UI.dm(x.d) + ' - ' + Math.round(x.s) + '$').join(', '), Math.round(pl.reduce((a, x) => a + x.s, 0)), c.note || '']; })]);
+  const setDates = (a, b) => { const def = a === per0[0] && b === per0[1]; RD.from = def ? '' : a; RD.to = def ? '' : b; xgKeep = { t: 0, l: wrap.scrollLeft }; REP.debt(el, 'grid'); };
+  const now = () => (RD.on() ? [RD.from, RD.to] : per0); // not dA / dB: the other date may have been changed while this page is still being redrawn
+  for (const id of ['rFrom', 'rTo']) {
+    const i = $('#' + id, body); let typed = false, tm = null;
+    const take = () => {
+      clearTimeout(tm); const v = i.value, [a, b] = now(); if (!i.isConnected || v === (id === 'rFrom' ? a : b)) return;
+      if (!RD.ok(v)) return; // the year is still being typed
+      if (id === 'rFrom') setDates(v, b < v ? v : b); else setDates(a > v ? v : a, v);
+    };
+    i.onclick = () => { try { i.showPicker?.(); } catch { /* the browser opens it itself */ } };
+    i.onkeydown = e => { typed = true; if (e.key === 'Enter') take(); };
+    i.onchange = () => { clearTimeout(tm); if (typed) tm = setTimeout(take, 1200); else take(); }; // typed by hand: wait for the whole date
+    i.onblur = () => { if (!RD.ok(i.value)) i.value = id === 'rFrom' ? dA : dB; else take(); };
+  }
+  const rp = $('#rPer', body); if (rp) rp.onclick = () => setDates(...per0);
+  // LINKO has answered: show it, but never under the hands (a cell being edited, an open filter or calendar)
+  if (RX?.run) RX.run.then(function show() {
+    if (!wrap.isConnected || RD.from !== dA || RD.to !== dB) return;
+    if (XPOP || document.querySelector('.modal-bg') || (document.activeElement?.matches('input,select,textarea') && body.contains(document.activeElement) && !document.activeElement.closest('.an-dates'))) return setTimeout(show, 1000);
+    rerender();
+  });
+  const perT = own ? ` ${RD.ru(dA, dB)}` : '';
+  $('#rCsv', el).onclick = () => own && !RX.m ? toast(RX.err || 'Подождите, данные ещё загружаются') : UI.csv(`аналитика-${own ? `${dA}_${dB}` : d.upload.taken_at}.csv`, [['Клиент', 'Агент', 'Долг $', 'Последняя оплата', 'Дней без оплаты', 'Последняя покупка', 'Срок долга', 'План продаж', ...['Продано', 'Возврат'].map(x => x + perT), 'План сбора', 'Собрано' + perT, 'Остаток клиента', 'Дата оплаты → сумма', 'Ещё оплатит всего', 'Заметка'], ...cur.map(c => { const pl = PAYPLAN.of(c.name); return [c.name, c.agent, Math.round(debtOf(c)), c.lastPay ? UI.dateRu(c.lastPay) : 'не платил', c.payDays ?? '', c.lastBuy ? UI.dateRu(c.lastBuy) : '', REP.BUCKETS.find(b => b[0] === c.bucket)?.[1] || '', Math.round(c.plan || 0), Math.round(fact(c, 'sold')), Math.round(fact(c, 'ret')), Math.round(c.pool || 0), Math.round(fact(c, 'paid')), c.pool ? Math.round(Math.max(0, c.pool - c.paid)) : '', pl.map(x => UI.dm(x.d) + ' - ' + Math.round(x.s) + '$').join(', '), Math.round(pl.reduce((a, x) => a + x.s, 0)), c.note || '']; })]);
 };
 
 // ---------- Спящие клиенты ----------

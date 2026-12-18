@@ -51,6 +51,12 @@ const PULSE = {
   fromBalances(from, to) {
     const out = [], by = new Map(); let gap = false, bad = true; // bad: a sum would take in days before «from» (or there is no balance at all) — not shown
     for (const u of PULSE.ups()) (by.get(u.period_from) || by.set(u.period_from, []).get(u.period_from)).push(u);
+    // a plan period without a single balance inside the dates: the sum would silently miss it; balances that stop before «to» — a gap
+    for (let P = PLAN.from(from); P <= to; P = PULSE.add(PLAN.end(P), 1)) {
+      const z = PLAN.end(P) < to ? PLAN.end(P) : to, L = by.get(P);
+      if (!L) return { rows: [], gap, bad: true };
+      if (!L.some(u => u.taken_at >= z)) gap = true;
+    }
     for (const [P, list] of by) {
       const end = PLAN.end(P);
       list.sort((a, b) => (a.taken_at < b.taken_at ? -1 : a.taken_at > b.taken_at ? 1 : a.id - b.id));
