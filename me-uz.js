@@ -126,6 +126,9 @@ window.ME_UZ = [
   ['Сверка склада', 'Ombor sanogʻi'], ['Начать сверку', 'Sanoqni boshlash'], ['Отправить сверку', 'Sanoqni yuborish'], ['Пересчитайте товары', 'Tovarlarni qayta sanang'], ['Поиск товара', 'Tovar qidirish'],
   ['только непосчитанные', 'faqat sanalmaganlar'], ['Отменить', 'Bekor qilish'], ['Отправить', 'Yuborish'], ['Товара нет', 'Tovar yoʻq'], ['коробка', 'quti'],
 
+  ['за этот период без расхождений', 'shu davrda farqsiz'], ['дней со сверкой за период', 'davrda sanoq qilingan kunlar'], ['пропущено дней:', 'oʻtkazib yuborilgan kunlar:'], ['без пропусков', 'qoldirilmagan'], ['пропущенный день снижает место', 'oʻtkazilgan kun oʻrinni pasaytiradi'],
+  ['Не уверен:', 'Aniq emas:'], ['Этот товар считается штуками — назовите штуки', 'Bu tovar donalab sanaladi — donasini ayting'], ['⏭ пропущено:', '⏭ oʻtkazildi:'], ['↩ Назовите заново:', '↩ Qaytadan ayting:'], ['✓ Все товары посчитаны — проверьте и нажмите «Отправить сверку»', '✓ Hammasi sanaldi — tekshirib, «Sanoqni yuborish» ni bosing'],
+
   // days of the week (calendar strip, discipline calendar)
   ['пн', 'Du'], ['вт', 'Se'], ['ср', 'Ch'], ['чт', 'Pa'], ['пт', 'Ju'], ['сб', 'Sh'], ['вс', 'Ya'],
   // short words left between translated phrases (whole words only)

@@ -281,6 +281,7 @@
   // ---------- store keeper's cabinet: tabs — the count, приход / отгрузка, what is running out, his rating ----------
   let stab = store.get('mital_stab') || 'count';
   function drawStore(body) {
+    if (VS) { VS.stop('done'); VS = null; }
     if (ordering) return drawOrder(body);
     const nav = document.querySelector('nav.tabs'); if (nav) nav.hidden = true;
     $('#meName').textContent = 'Склад ' + S.warehouse; $('#meSub').textContent = S.name;
@@ -312,10 +313,11 @@
     const kp = (v, t, s, tone) => `<div class="sc-kp ${tone || ''}"><div class="v">${v}</div><div class="t">${t}</div>${s ? `<div class="s">${s}</div>` : ''}</div>`;
     body.innerHTML = panel('🏆 Мой рейтинг', `<div class="sc-kps">
         ${kp(T.streak, 'сверок подряд без расхождений', `лучший результат: ${T.best}`, T.streak >= 5 ? 'good' : '')}
-        ${kp(`${m.clean} из ${m.cnt}`, 'в этом месяце без расхождений', pct + '%', pct >= 90 ? 'good' : pct < 60 ? 'bad' : '')}
+        ${m.need ? kp(`${m.cnt} из ${m.need}`, 'дней со сверкой за период' + (m.from ? ` ${dm(m.from)} – ${dm(m.to)}` : ''), m.missed ? `пропущено дней: ${m.missed}` : 'без пропусков', m.missed ? 'bad' : 'good') : ''}
+        ${kp(`${m.clean} из ${m.cnt}`, 'за этот период без расхождений', pct + '%', pct >= 90 ? 'good' : pct < 60 ? 'bad' : '')}
         ${kp(`${m.onTime} из ${m.cnt}`, `вовремя — до ${esc(T.deadline || '10:00')}`, '', m.onTime === m.cnt ? 'good' : '')}
-        ${T.rank ? kp(`${medal} ${T.rank}`, `место среди ${T.of} складов`, 'в этом месяце', T.rank === 1 ? 'good' : '') : ''}
-        ${m.charged ? kp('$' + m.charged, 'удержано за недостачу в этом месяце', '', 'bad') : ''}
+        ${T.rank ? kp(`${medal} ${T.rank}`, `место среди ${T.of} складов`, 'пропущенный день снижает место', T.rank === 1 ? 'good' : '') : ''}
+        ${m.charged ? kp('$' + m.charged, 'удержано за недостачу за этот период', '', 'bad') : ''}
       </div>
       <h4 style="margin:16px 0 6px">Последние ${T.days.length} сверок</h4>
       <div class="sc-cal">${T.days.map(d => `<span class="${d.ok ? 'ok' : 'bad'}" title="${dRu(d.d)}: ${d.ok ? 'сошлось' : 'расхождений ' + d.n}${d.late ? ', с опозданием' : ''}">${Number(d.d.slice(8, 10))}${d.late ? '<i>⏰</i>' : ''}</span>`).join('')}</div>
@@ -378,101 +380,65 @@
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   // the language the phone listens in — separate from the page language: many say numbers in Russian even with the page in Uzbek
   const vLang = () => store.get('mital_vlang') || (lang === 'uz' ? 'uz' : 'ru');
-  // number words, Russian and Uzbek (Latin and Cyrillic, with the spellings the phone writes: «tort», «turt», «etti», «sakiz», «kirk»).
-  // Text is normalised first: lower case, ё→е, ў→у, қ→к, ғ→г, ҳ→х, apostrophes dropped («to'rt» → «tort», «o'n» → «on»).
-  const NUMW = { ноль: 0, нуль: 0, один: 1, одна: 1, одну: 1, одно: 1, два: 2, две: 2, три: 3, четыре: 4, пять: 5, шесть: 6, семь: 7, восемь: 8, девять: 9, десять: 10, одиннадцать: 11, двенадцать: 12, тринадцать: 13, четырнадцать: 14, пятнадцать: 15, шестнадцать: 16, семнадцать: 17, восемнадцать: 18, девятнадцать: 19, двадцать: 20, тридцать: 30, сорок: 40, пятьдесят: 50, шестьдесят: 60, семьдесят: 70, восемьдесят: 80, девяносто: 90, двести: 200, триста: 300, четыреста: 400, пятьсот: 500, шестьсот: 600, семьсот: 700, восемьсот: 800, девятьсот: 900,
-    nol: 0, nul: 0, bir: 1, ikki: 2, iki: 2, uch: 3, tort: 4, turt: 4, besh: 5, bes: 5, olti: 6, yetti: 7, etti: 7, sakkiz: 8, sakiz: 8, toqqiz: 9, toqiz: 9, tuqqiz: 9, tukkiz: 9, tokkiz: 9, on: 10, un: 10,
-    yigirma: 20, igirma: 20, ottiz: 30, otiz: 30, uttiz: 30, qirq: 40, kirk: 40, qirk: 40, kirq: 40, ellik: 50, elik: 50, oltmish: 60, yetmish: 70, etmish: 70, sakson: 80, toqson: 90, tuqson: 90, tokson: 90,
-    нол: 0, бир: 1, икки: 2, ики: 2, уч: 3, турт: 4, беш: 5, олти: 6, етти: 7, йетти: 7, саккиз: 8, сакиз: 8, туккиз: 9, токкиз: 9, ун: 10, йигирма: 20, игирма: 20, уттиз: 30, утиз: 30, кирк: 40, эллик: 50, элик: 50, олтмиш: 60, етмиш: 70, йетмиш: 70, саксон: 80, туксон: 90 };
-  const HUNDRED = /^(сто|сотня|yuz|юз)$/, THOUSAND = /^(тысяч\w*|ming|минг)$/;
-  const BOXW = /^(кор|короб|ящик|quti|kuti|qutt|karob|korob|yashik|кути|каробк)/, PCSW = /^(шт|штук|штуки|штука|штучек|dona|donasi|дона|донаси)$/, NEUTW = /^(ta|та|tasi|таси)$/;
-  const SKIPW = /дальше|пропус|следующ|keyingi|кейинги|otkaz|утказ|next|keyin|кейин/;
-  const voiceNorm = t => String(t || '').toLowerCase().replace(/ё/g, 'е').replace(/ў/g, 'у').replace(/қ/g, 'к').replace(/ғ/g, 'г').replace(/ҳ/g, 'х').replace(/[ʻʼ'`’‘´]/g, '');
-  // a number word with the Uzbek counter glued on: «beshta», «ontasi», «бешта» → «besh» (neutral); digits too: «5ta»
-  const numWord = t => { if (t in NUMW) return { v: NUMW[t] }; const m = t.match(/^(.+?)(ta|tasi|tadan|та|таси|тадан)$/); if (m && (m[1] in NUMW || /^\d+$/.test(m[1]))) return { v: /^\d+$/.test(m[1]) ? Number(m[1]) : NUMW[m[1]], ta: true }; return null; };
-  function hearNums(text) {
-    const norm = voiceNorm(text), toks = norm.replace(/(\d)\s+(?=\d{3}\b)/g, '$1').split(/[^a-zа-я0-9]+/).filter(Boolean), out = [];
-    let total = null, group = 0;
-    const flush = unit => { if (total !== null) { out.push({ n: total + group, unit }); total = null; group = 0; } };
-    for (let k = 0; k < toks.length; k++) {
-      const t = toks[k];
-      const w = /^\d+$/.test(t) ? null : numWord(t);
-      if (/^\d+$/.test(t)) { flush(null); total = 0; group = Number(t); }
-      else if (HUNDRED.test(t)) { if (total === null) { total = 0; group = 0; } group = group > 0 && group < 10 ? group * 100 : group + 100; } // «besh yuz» = 500, «сто» = 100
-      else if (THOUSAND.test(t)) { if (total === null) { total = 0; group = 1; } total += (group || 1) * 1000; group = 0; }
-      else if (/^(нет|нету|yoq|yuq|йук|йок)$/.test(t)) { flush(null); total = 0; group = 0; flush(null); }
-      else if (w) {
-        if (total !== null && group % 10 !== 0 && w.v < 10) flush(null); // «ikki uch» → 2 and 3; «yigirma besh» → 25, «on ikki» → 12
-        if (total === null) { total = 0; group = 0; }
-        group += w.v;
-      }
-      else if (BOXW.test(t)) flush('b');
-      else if (PCSW.test(t)) flush('p');
-      else flush(null); // «ta» and any other word end the number
-    }
-    flush(null);
-    return { nums: out, skip: SKIPW.test(norm) };
-  }
-  // 🔊 the phone reads the name of the next item aloud, then listens for the number — the store keeper need not look at the screen.
-  // While it speaks the microphone is off (it would hear itself). «повтори» / «qaytar» — say the name again.
+  // 🔊 the phone reads the name of the goods, the store keeper answers with the number, the program multiplies the boxes, says the total
+  // and goes on to the next one. With 🔇 the names are not read: a double beep means «written down, say the next». Understanding the
+  // words and the microphone itself are in voice.js
   const TTS = typeof window.speechSynthesis !== 'undefined' && typeof window.SpeechSynthesisUtterance !== 'undefined';
+  if (TTS) try { speechSynthesis.getVoices(); } catch { /* loads the list of voices beforehand */ }
   const talkOn = () => TTS && store.get('mital_talk') !== false;
-  // «Mitanol 4L» → «Mitanol 4 литра», «OF-00202» → «OF 00202»: what a speech voice reads well
-  const sayable = (name, uz) => String(name || '').replace(/(\d+(?:[.,]\d+)?)\s*(?:LTR|LT|L|Л|ЛИТР|ЛИТРА)(?![A-ZА-ЯЁa-zа-яё])/gi, (m, n) => n.replace('.', ',') + (uz ? ' litr' : ' литра')).replace(/[-_/]+/g, ' ').replace(/\s+/g, ' ').trim();
+  let VS = null; // the voice session of the count on the screen
   function voiceCount(body, list, sel, recalc) {
-    const btn = $('#scMic'), stat = $('#scV'); if (!btn) return;
-    let on = false, rec = null, cur = null, speaking = false, sayT = null;
-    body.addEventListener('focusin', e => { const r = e.target.closest && e.target.closest('.sc-row'); if (r) mark(r.dataset.r); });
-    const visibleRows = () => [...body.querySelectorAll('.sc-row')].filter(r => r.style.display !== 'none');
-    const mark = a => { body.querySelectorAll('.sc-cur').forEach(r => r.classList.remove('sc-cur')); cur = a; const r = a && sel('r', a); if (r) r.classList.add('sc-cur'); };
+    const btn = $('#scMic'), stat = $('#scV'), now = $('#scNow'); if (!btn || !window.VOICE) return;
+    let cur = null; const past = [];
+    const uz = () => vLang() === 'uz';
+    // Uzbek phrases: Latin for an Uzbek voice, Cyrillic when the phone has only a Russian one
+    const ph = (ru, lat, cyr) => (!uz() ? ru : V.hasUz() ? lat : cyr);
+    const item = () => list.find(x => x.art === cur);
+    const mark = a => { body.querySelectorAll('.sc-cur').forEach(r => r.classList.remove('sc-cur')); cur = a; const r = a && sel('r', a); if (r) r.classList.add('sc-cur'); if (now) now.textContent = V.on && a ? '👉 ' + (item()?.name || a) : ''; };
+    const show = () => { const r = cur && sel('r', cur); if (r) r.scrollIntoView({ behavior: 'smooth', block: 'center' }); };
     const isEmpty = a => { const p = sel('p', a); return p && p.value === '' && !(sel('b', a)?.value); };
-    const nextRow = () => { const R = visibleRows(), k = R.findIndex(r => r.dataset.r === cur), after = R.slice(k + 1).concat(R.slice(0, k + 1)); const r = after.find(x => isEmpty(x.dataset.r)) || (k >= 0 ? null : R[0]); mark(r ? r.dataset.r : null); if (r) r.scrollIntoView({ behavior: 'smooth', block: 'center' }); };
-    const target = () => { if (!cur || !sel('r', cur) || sel('r', cur).style.display === 'none') nextRow(); return cur; };
-    const listen = () => { if (on && !speaking) start(); };
-    // say a phrase, then listen again; a phone that never reports the end of speech still gets the microphone back after a pause
-    const say = text => {
-      if (!on || !talkOn() || !text) return listen();
-      speaking = true; try { rec && rec.abort(); } catch { /* not listening */ }
-      const uz = vLang() === 'uz', u = new SpeechSynthesisUtterance(text), want = uz ? 'uz' : 'ru', voices = speechSynthesis.getVoices();
-      const v = voices.find(x => x.lang && x.lang.toLowerCase().startsWith(want)) || voices.find(x => x.lang && x.lang.toLowerCase().startsWith('ru'));
-      if (v) { u.voice = v; u.lang = v.lang; } else u.lang = uz ? 'uz-UZ' : 'ru-RU';
-      u.rate = 1.05;
-      const done = () => { clearTimeout(sayT); if (!speaking) return; speaking = false; setTimeout(listen, 150); };
-      u.onend = done; u.onerror = done; clearTimeout(sayT); sayT = setTimeout(done, 1500 + text.length * 110);
-      try { speechSynthesis.cancel(); speechSynthesis.speak(u); } catch { done(); }
+    const nextRow = () => { const R = [...body.querySelectorAll('.sc-row')].filter(r => r.style.display !== 'none'), k = R.findIndex(r => r.dataset.r === cur), r = R.slice(k + 1).concat(R.slice(0, k + 1)).find(x => isEmpty(x.dataset.r)); mark(r ? r.dataset.r : null); show(); };
+    const total = v => (uz() ? (V.hasUz() ? `${v} dona` : `${v} дона`) : `${v} ${VOICE.plural(v, 'штука', 'штуки', 'штук')}`);
+    const ask = (before = '') => {
+      const i = item();
+      if (!i) { const left = list.filter(x => isEmpty(x.art)).length; stat.textContent = left ? `Не посчитано: ${left}` : '✓ Все товары посчитаны — проверьте и нажмите «Отправить сверку»'; V.bye(before + (left ? ph('Список закончился', 'Roʻyxat tugadi', 'Руйхат тугади') : ph('Все товары посчитаны', 'Hammasi sanaldi', 'Хаммаси саналди'))); return; }
+      V.say(before + VOICE.sayable(i.name, uz() && V.hasUz()));
     };
-    const sayCur = () => { const i = cur && list.find(x => x.art === cur); if (!i) { stat.textContent = '✓ Все товары посчитаны'; say(vLang() === 'uz' ? 'Hammasi sanaldi' : 'Все товары посчитаны'); stop(); return; } say(sayable(i.name, vLang() === 'uz')); };
-    const apply = text => {
-      const a = target(); if (!a) { stat.textContent = '✓ Все товары посчитаны'; stop(); return; }
-      const H = hearNums(text), i = list.find(x => x.art === a), pk = packOf(i), bI = sel('b', a), pI = sel('p', a);
-      if (/повтор|еще раз|ещё раз|qaytar|yana bir|кайтар/.test(voiceNorm(text)) && !H.nums.length) { stat.textContent = '🔊 ' + i.name; sayCur(); return; }
-      if (H.skip && !H.nums.length) { stat.textContent = '⏭ пропущено: ' + i.name; nextRow(); sayCur(); return; }
-      if (!H.nums.length) { stat.textContent = `Не понял «${text}» — скажите число`; listen(); return; }
-      let b = null, p = null; for (const x of H.nums) { if (x.unit === 'b' && b === null) b = x.n; else if (x.unit === 'p' && p === null) p = x.n; else if (pk > 1 && b === null && x.unit === null && p === null) b = x.n; else if (p === null) p = x.n; }
-      if (!bI && b !== null) { p = (p || 0) + b * pk; b = null; }
-      if (bI) bI.value = b !== null ? b : ''; pI.value = p !== null ? p : (b !== null ? '' : '0');
-      recalc(a); const v = (Number(bI?.value) || 0) * pk + (Number(pI.value) || 0);
-      stat.textContent = `✓ ${i.name}: ${b !== null && bI ? b + ' кор. ' : ''}${p !== null ? p + ' шт ' : ''}= ${v}`;
-      try { TGA?.HapticFeedback?.impactOccurred('light'); } catch { /* not in Telegram */ }
-      nextRow(); sayCur();
+    const again = (why, voice) => { stat.textContent = '❓ ' + why; V.beep('no'); V.say(voice); };
+    const hear = text => {
+      const i = item(); if (!i) return ask();
+      const H = VOICE.hearNums(text), pk = packOf(i), a = i.art;
+      if (!H.nums.length) {
+        if (H.back) { const p = past.pop(); if (p) { mark(p); show(); } stat.textContent = '↩ Назовите заново: ' + (item()?.name || ''); return ask(); }
+        if (H.again) return ask();
+        if (H.skip) { stat.textContent = '⏭ пропущено: ' + i.name; V.beep('ok'); nextRow(); return ask(); }
+        return again(`Не понял «${text}» — скажите число`, ph('Не понял, повторите', 'Tushunmadim, qaytaring', 'Тушунмадим, кайтаринг'));
+      }
+      const x = VOICE.interpret(text, pk);
+      if (!x || x.err) return again(x?.err === 'nobox' ? 'Этот товар считается штуками — назовите штуки' : `Не уверен: «${text}». Скажите, например: «52 коробки 3 штуки»`, x?.err === 'nobox' ? ph('Назовите в штуках', 'Donada ayting', 'Донада айтинг') : ph('Повторите количество', 'Sonini qaytaring', 'Сонини кайтаринг'));
+      const bI = sel('b', a), pI = sel('p', a); if (!pI) return;
+      if (bI) bI.value = x.b ?? ''; pI.value = x.p ?? ''; recalc(a); past.push(a);
+      const w = odd(a, x.total), how = x.b !== null ? `${x.b} кор. × ${pk}${x.p ? ` + ${x.p}` : ''} = ` : '';
+      stat.textContent = `${w !== null ? '⚠ Проверьте' : '✓'} ${i.name}: ${how}${x.total} шт${w !== null ? ` (в прошлый раз ${w}). Ошибка? Скажите «назад»` : ''}`;
+      V.beep(w !== null ? 'warn' : 'ok'); try { TGA?.HapticFeedback?.impactOccurred('light'); navigator.vibrate?.(40); } catch { /* none */ }
+      nextRow(); ask(total(x.total) + (w !== null ? ph('. Проверьте', '. Tekshiring', '. Текширинг') : '') + '. ');
     };
-    const start = () => {
-      if (!on || speaking) return;
-      rec = new SR(); rec.lang = vLang() === 'uz' ? 'uz-UZ' : 'ru-RU'; rec.interimResults = false; rec.maxAlternatives = 5; rec.continuous = false;
-      rec.onresult = e => { const alts = [...e.results[e.results.length - 1]].map(r => r.transcript), t = alts.find(x => hearNums(x).nums.length) || alts[0]; apply(t); };
-      rec.onerror = e => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { stop(); stat.textContent = 'Разрешите доступ к микрофону в настройках браузера'; } };
-      rec.onend = () => { if (on && !speaking) setTimeout(() => { if (on && !speaking) start(); }, 250); }; // a new recogniser each time: picks up a changed voice language
-      try { rec.start(); } catch { /* already started */ }
-    };
-    const stop = () => { on = false; speaking = false; clearTimeout(sayT); btn.textContent = '🎤'; btn.classList.remove('sc-live'); try { rec && rec.abort(); } catch { /* stopped */ } };
-    const vl = $('#scVl'); if (vl) vl.onclick = () => { const v = vLang() === 'uz' ? 'ru' : 'uz'; store.set('mital_vlang', v); vl.textContent = v.toUpperCase(); stat.textContent = v === 'uz' ? '🎤 Ovoz: oʻzbekcha (sonlarni oʻzbekcha ayting)' : '🎤 Голос: по-русски (числа говорите по-русски)'; if (on && !speaking) { try { rec && rec.abort(); } catch { /* stopped */ } } };
-    const tk = $('#scTk'); if (tk) tk.onclick = () => { const v = !talkOn(); store.set('mital_talk', v); tk.textContent = v ? '🔊' : '🔇'; stat.textContent = v ? '🔊 Буду называть товары вслух' : '🔇 Названия вслух выключены'; if (!v) try { speechSynthesis.cancel(); } catch { /* none */ } };
+    const WHY = { 'not-allowed': 'Разрешите доступ к микрофону в настройках браузера', 'service-not-allowed': 'Здесь голос не работает — откройте кабинет в браузере Chrome', 'audio-capture': 'Микрофон не найден или занят другим приложением', 'language-not-supported': 'Телефон не знает этот язык — переключите голос на RU', network: 'Голосу нужен интернет — связь пропала. Введённые цифры сохранены', silence: 'Давно тихо — микрофон выключен. Нажмите 🎤, чтобы продолжить' };
+    if (VS) VS.stop('done');
+    const V = VS = VOICE.session({
+      SR, uz, talk: talkOn, pack: () => { const i = item(); return i ? packOf(i) : 1; },
+      onHear: hear, onLive: t => { stat.textContent = '🎤 ' + t; }, onSilence: () => ask(),
+      onStop: why => { btn.textContent = '🎤'; btn.classList.remove('sc-live'); if (now) now.textContent = ''; if (WHY[why]) stat.textContent = WHY[why]; },
+    });
+    body.querySelectorAll('.sc-row').forEach(r => r.addEventListener('focusin', () => { if (cur !== r.dataset.r) mark(r.dataset.r); }));
+    const vl = $('#scVl'); if (vl) vl.onclick = () => { const v = uz() ? 'ru' : 'uz'; store.set('mital_vlang', v); vl.textContent = v.toUpperCase(); stat.textContent = v === 'uz' ? '🎤 Ovoz: oʻzbekcha (sonlarni oʻzbekcha ayting)' : '🎤 Голос: по-русски (числа говорите по-русски)'; V.relisten(); };
+    const tk = $('#scTk'); if (tk) tk.onclick = () => { const v = !talkOn(); store.set('mital_talk', v); tk.textContent = v ? '🔊' : '🔇'; stat.textContent = v ? '🔊 Буду называть товары вслух' : '🔇 Без голоса: двойной сигнал — записано, называйте следующий'; if (!v) try { speechSynthesis.cancel(); } catch { /* none */ } };
     btn.onclick = () => {
-      if (on) { stop(); try { TTS && speechSynthesis.cancel(); } catch { /* none */ } stat.textContent = ''; mark(null); return; }
-      on = true; btn.textContent = '⏹'; btn.classList.add('sc-live');
-      target(); const r = cur && sel('r', cur); if (r) r.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      stat.textContent = talkOn() ? '🔊 Называю товар — вы говорите количество («5 коробок 3 штуки», «ноль», «дальше», «повтори»)' : '🔴 Слушаю: называйте количество по порядку («5 коробок 3 штуки», «ноль», «дальше»)';
-      if (talkOn()) sayCur(); else start();
+      if (V.on) { V.stop(); stat.textContent = ''; mark(null); return; }
+      V.start(); btn.textContent = '⏹'; btn.classList.add('sc-live');
+      if (!cur || !isEmpty(cur)) nextRow(); else { mark(cur); show(); }
+      stat.textContent = talkOn() ? '🔊 Называю товар — вы говорите количество: «52 коробки 3 штуки», «ноль», «дальше», «назад», «повтори»' : '🔴 Говорите количество по порядку: «52 коробки 3 штуки», «ноль», «дальше», «назад». Двойной сигнал — записано';
+      ask();
     };
   }
 
@@ -509,7 +475,7 @@
         : `<p>Пересчитайте все товары склада (${list.length} поз.) и отправьте до <b>${esc(S.deadline || '10:00')}</b>. Считайте то, что физически лежит на складе, включая отложенное под заказы.</p>`);
       body.innerHTML = panel(rec ? '↻ Есть расхождение — пересчитайте' : 'Сверка склада', `${what}
         <p class="mut">Нажмите «Начать», когда готовы считать — с этой минуты CRM сравнит с остатком LINKO. Коробки можно вводить коробками — приложение само умножит.</p>
-        <div class="bar"><button class="btn" id="scStart" style="padding:12px 20px;font-size:16px">▶ ${rec ? 'Начать пересчёт' : S.today ? 'Начать сверку заново' : 'Начать сверку'}</button></div><small id="scE" class="neg" role="alert"></small>`) + `<div class="bar">${rec ? '' : ordBtn}${chatBtn()}</div>`;
+        <div class="bar"><button class="btn" id="scStart" style="padding:12px 20px;font-size:16px">▶ ${rec ? 'Начать пересчёт' : S.today ? 'Начать сверку заново' : 'Начать сверку'}</button></div><small id="scE" class="neg" role="alert"></small>${SR ? '' : `<p class="mut">🎤 Хотите считать голосом? ${inTg ? 'В Telegram на этом телефоне голос не работает.' : 'Этот браузер не умеет слушать.'} Откройте MITAL CRM в Chrome, войдите под своим логином и начните сверку там.</p>${inTg ? `<a class="btn gray" href="${esc(new URL('./', location.href).href)}">Открыть в браузере</a>` : ''}`}`) + `<div class="bar">${rec ? '' : ordBtn}${chatBtn()}</div>`;
       $('#scStart').onclick = async e => { e.target.disabled = true; try { const j = await storePost({ act: 'count_start', partial: !!rec }); const pl = j.plan && j.plan.short ? j.plan.list : null; if (j.plan) S.plan = j.plan; CNT.set({ day: t0, start: j.at, partial: !!rec, counts: {}, box: {}, pcs: {}, list: pl }); drawStore(body); window.scrollTo(0, 0); } catch (err) { e.target.disabled = false; $('#scE').textContent = err.message; } };
       const ob = $('#scOrd'); if (ob) ob.onclick = () => { ordering = { seq: shelfOrder().slice() }; drawStore(body); window.scrollTo(0, 0); };
       return;
@@ -523,9 +489,9 @@
         <div class="sc-in">${pk > 1 ? `<input type="number" inputmode="numeric" min="0" step="1" placeholder="кор." aria-label="Коробок" data-b="${a}" value="${st.box[i.art] ?? ''}"><span class="mut">× ${pk} +</span>` : ''}<input type="number" inputmode="numeric" min="0" step="1" placeholder="шт" aria-label="Штук" data-p="${a}" value="${st.pcs[i.art] ?? (pk > 1 ? '' : v ?? '')}">
           <b class="sc-sum" data-s="${a}">${v !== undefined ? '= ' + v : ''}</b><span class="spacer" style="flex:1"></span><button class="btn gray sm" type="button" data-z="${a}" title="Товара нет">0</button></div>
         <small class="sc-w" data-w="${a}">${w !== null ? `⚠ Проверьте: в прошлый раз вы насчитали ${w}` : ''}</small></div>`; };
-    body.innerHTML = `<div class="bar" style="position:sticky;top:52px;z-index:4;background:var(--bg,#eef2f5);padding:8px 0"><input id="scQ" type="search" placeholder="Поиск товара" value="${esc(q)}" style="flex:1;min-width:0">${SR ? `<button class="btn gray" id="scMic" type="button" aria-label="Считать голосом" title="Считать голосом">🎤</button><button class="btn gray sm" id="scVl" type="button" title="Язык голоса">${vLang() === 'uz' ? 'UZ' : 'RU'}</button>${TTS ? `<button class="btn gray sm" id="scTk" type="button" title="Называть товары вслух">${talkOn() ? '🔊' : '🔇'}</button>` : ''}` : ''}<b id="scN">${filled} / ${list.length}</b><small id="scV" class="mut" role="status" style="flex-basis:100%"></small></div>
+    body.innerHTML = `<div class="bar" style="position:sticky;top:52px;z-index:4;background:var(--bg,#eef2f5);padding:8px 0"><input id="scQ" type="search" placeholder="Поиск товара" value="${esc(q)}" style="flex:1;min-width:0">${SR ? `<button class="btn gray" id="scMic" type="button" aria-label="Считать голосом" title="Считать голосом" style="font-size:18px">🎤</button><button class="btn gray sm" id="scVl" type="button" title="Язык голоса">${vLang() === 'uz' ? 'UZ' : 'RU'}</button>${TTS ? `<button class="btn gray sm" id="scTk" type="button" title="Называть товары вслух">${talkOn() ? '🔊' : '🔇'}</button>` : ''}` : ''}<b id="scN">${filled} / ${list.length}</b><b id="scNow" style="flex-basis:100%;font-size:17px"></b><span id="scV" role="status" style="flex-basis:100%"></span></div>
       <div class="bar"><label class="mut" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="scOnly"> только непосчитанные</label><span class="spacer"></span>${rec ? '' : `<button class="btn gray sm" id="scOrd">⇅ Порядок полок</button>`}</div>
-      ${panel(rec ? 'Пересчёт' : want ? 'Короткая сверка' : 'Пересчитайте товары', [...groups].map(([g, L]) => `<div class="sc-g">${g ? `<h4 style="margin:14px 0 6px">${esc(g)}</h4>` : ''}${L.map(row).join('')}</div>`).join(''), 'Коробки — в «кор.», россыпь — в «шт», приложение сложит. Товара нет — нажмите «0».' + (SR ? ' 🎤 — считать голосом: называйте количество по порядку. Одно число у товара в коробках — это коробки; со словом «штук» — штуки.' : ' Можно диктовать: микрофон на клавиатуре телефона.'))}
+      ${panel(rec ? 'Пересчёт' : want ? 'Короткая сверка' : 'Пересчитайте товары', [...groups].map(([g, L]) => `<div class="sc-g">${g ? `<h4 style="margin:14px 0 6px">${esc(g)}</h4>` : ''}${L.map(row).join('')}</div>`).join(''), 'Коробки — в «кор.», россыпь — в «шт», приложение сложит. Товара нет — нажмите «0».' + (SR ? ' 🎤 — считать голосом: телефон называет товар, вы говорите количество («52 коробки 3 штуки»), приложение само умножит. Одно число у товара в коробках — это коробки; со словом «штук» — штуки.' : ' Можно диктовать: микрофон на клавиатуре телефона.'))}
       ${panel('Отправить', `<div class="form"><label style="grid-column:1/-1">Комментарий (необязательно)<textarea id="scC" rows="2" maxlength="500" placeholder="например: 2 коробки повреждены"></textarea></label><label style="grid-column:1/-1">Фото (необязательно)<input id="scP" type="file" accept="image/*" capture="environment"></label></div>
         <div class="bar"><button class="btn gray" id="scX">Отменить</button><span class="spacer"></span><button class="btn" id="scGo">Отправить сверку</button></div><small id="scE" class="neg" role="alert"></small>`)}`;
     const upd = () => { $('#scN').textContent = list.filter(i => has(i.art)).length + ' / ' + list.length; };
@@ -974,6 +940,6 @@
     // links inside Telegram: t.me opens in Telegram itself (the chat), other links in the browser — not inside the small app window
     document.addEventListener('click', e => { const a = e.target.closest('a[href^="http"]'); if (!a || !inTg) return; e.preventDefault(); if (a.href.startsWith('https://t.me/')) TGA.openTelegramLink(a.href); else TGA.openLink(a.href); });
     draw(); load();
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S && Date.now() - Date.parse(S.at || 0) > 10 * 60000) load(); });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S && !VS?.on && Date.now() - Date.parse(S.at || 0) > 10 * 60000) load(); });
   });
 })();

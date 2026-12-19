@@ -671,16 +671,18 @@ function storesRemind_() {
   // once a day: drop the count marks older than 7 days (script properties are limited in size)
   if (P.getProperty('cntclean') !== day) {
     const old = Utilities.formatDate(new Date(now.getTime() - 7 * 864e5), CFG.TZ, 'yyyy-MM-dd');
-    Object.keys(P.getProperties()).forEach(k => { const m = /^cnt(?:round|done|morn|rem|plan)_(\d{4}-\d{2}-\d{2})/.exec(k); if (m && m[1] < old) P.deleteProperty(k); });
+    Object.keys(P.getProperties()).forEach(k => { const m = /^cnt(?:round|done|morn|rem|rem2|plan)_(\d{4}-\d{2}-\d{2})/.exec(k); if (m && m[1] < old) P.deleteProperty(k); });
     P.setProperty('cntclean', day);
   }
   if (Utilities.formatDate(now, CFG.TZ, 'u') === '7') return; // воскресенье
-  if (P.getProperty('cntrem_' + day) === 'all') return;
+  if (P.getProperty('cntrem2_' + day) === 'all') return;
   if (hm < '07:00') return;
   const f = ghRaw_('stores.json'); if (f.code !== 200) return;
   const S = JSON.parse(f.text); if (!S || !S.list || !S.list.length) return;
-  const remind = S.remind || '09:00', deadline = S.deadline || '10:00', done = s => P.getProperty('cntdone_' + day + '_' + s.who);
+  const remind = S.remind || '09:00', deadline = S.deadline || '10:00', // s.ids — all ids of one person (Telegram + CRM login): a count sent from either one is sent
+    done = s => (s.ids && s.ids.length ? s.ids : [s.who]).some(w => P.getProperty('cntdone_' + day + '_' + w));
   const send = (who, text) => {
+    if (String(who).indexOf('sb_') === 0) return; // only a CRM login, no Telegram
     const body = { chat_id: who, text: text };
     if (S.app) body.reply_markup = { inline_keyboard: [[{ text: '📦 Открыть кабинет склада', web_app: { url: S.app } }]] };
     try { UrlFetchApp.fetch('https://api.telegram.org/bot' + CFG.TG_BOT + '/sendMessage', { method: 'post', contentType: 'application/json', payload: JSON.stringify(body), muteHttpExceptions: true }); } catch (e) { /* not reachable */ }
@@ -698,7 +700,13 @@ function storesRemind_() {
   const late = S.list.filter(s => !done(s) && !P.getProperty('cntrem_' + day + '_' + s.who));
   late.forEach(s => { send(s.who, '⏰ Сверка склада ' + s.warehouse + ' должна была быть до ' + deadline + '. Откройте кабинет склада и отправьте сверку.'); P.setProperty('cntrem_' + day + '_' + s.who, '1'); });
   if (late.length) notify_('⏰ Нет сверки склада к ' + deadline + ': ' + late.map(s => s.warehouse + ' (' + s.name + ')').join(', '));
-  if (S.list.every(s => done(s) || P.getProperty('cntrem_' + day + '_' + s.who))) P.setProperty('cntrem_' + day, 'all');
+  // 3) two hours after the deadline — the last call: to the store keeper and to the supervisor
+  const h2 = Math.min(23, Number(deadline.slice(0, 2)) + 2), last = ('0' + h2).slice(-2) + deadline.slice(2, 5);
+  if (hm < last) return;
+  const still = S.list.filter(s => !done(s));
+  still.forEach(s => send(s.who, '❗ ' + s.name + ', сверка склада ' + s.warehouse + ' за сегодня так и не отправлена. Пропущенный день снижает ваше место в рейтинге. Проведите её сейчас.'));
+  if (still.length) notify_('❗ До сих пор нет сверки: ' + still.map(s => s.warehouse + ' (' + s.name + ')').join(', ') + '. Позвоните завскладу.');
+  P.setProperty('cntrem2_' + day, 'all');
 }
 function json_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
 

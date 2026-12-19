@@ -287,7 +287,7 @@ const AC = {
     AC.publish().catch(e => console.warn('agent cabinets', e));
     AC.publishDb().catch(e => console.warn('agent cabinets (database)', e));
     if (typeof WC !== 'undefined' && WC.publishSb) WC.publishSb().catch(e => console.warn('store keepers (database)', e)); // завсклад with his own login
-    if (typeof WC !== 'undefined' && WC.publish && Object.keys(WC.cfg().stores).length) WC.publish().catch(e => console.warn('store keepers (Telegram)', e)); // «Заканчивается», rating
+    if (typeof WC !== 'undefined' && WC.publish && Object.keys({ ...WC.cfg().stores, ...(WC.cfg().logins || {}) }).length) WC.publish().catch(e => console.warn('store keepers (Telegram)', e)); // «Заканчивается», rating
   }, 20000); };
   const panel = () => setTimeout(() => AC.panelAll().then(n => n && console.info('«Панель»: кнопка у', n, 'чатов')).catch(e => console.warn('«Панель»', e)), 25000);
   Promise.resolve(CRMLocal.ready).then(panel); addEventListener('crm:login', panel);

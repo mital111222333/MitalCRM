@@ -54,21 +54,64 @@ const WC = {
     return { rows, diff, moved: rows.filter(i => i.moved), known: rows.filter(i => i.k && !i.dd), short, plus, shortSum: short.reduce((s, i) => s + -i.dd * i.cost, 0), plusSum: plus.reduce((s, i) => s + i.dd * i.cost, 0), charged };
   },
 
-  // the store keeper's rating: per day the last full count (a recount is already merged into it); month = this calendar month.
-  // rank — place among all store keepers by the share of clean days this month (then fewer late ones)
-  stats(who) {
-    const c = WC.cfg(), dl = c.deadline || '10:00', m0 = UI.localDate(Date.now()).slice(0, 7), by = new Map();
-    for (const s of c.subs) if (!s.partial) { if (!by.has(s.who)) by.set(s.who, new Map()); by.get(s.who).set(s.day, s); }
-    const calc = w => {
-      const rows = [...(by.get(w) || new Map()).values()].sort((a, b) => (a.day < b.day ? -1 : 1)).map(s => { const v = WC.view(s); return { d: s.day, ok: !v.diff.length, n: v.diff.length, late: WC.hm(s.at) > dl, ch: Math.round(v.charged * 100) / 100 }; });
-      let streak = 0; for (let k = rows.length - 1; k >= 0 && rows[k].ok; k--) streak++;
+  // ---------- who is who: one person can send counts from the Telegram cabinet and from his CRM login — two different ids («123…» and
+  // «sb_…»). Everything on the page, the rating and the reminders go by the PERSON, never by a single id ----------
+  nameKey(x) {
+    const M = { а: 'a', б: 'b', в: 'v', г: 'g', ғ: 'g', д: 'd', е: 'e', ё: 'yo', ж: 'j', з: 'z', и: 'i', й: 'y', к: 'k', қ: 'q', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ў: 'o', ф: 'f', х: 'h', ҳ: 'h', ц: 'ts', ч: 'ch', ш: 'sh', щ: 'sh', ъ: '', ы: 'i', ь: '', э: 'e', ю: 'yu', я: 'ya' };
+    return [...String(x || '').toLowerCase().replace(/дж/g, 'ж')].map(c => M[c] ?? c).join('').replace(/x/g, 'h').replace(/[^a-z0-9]/g, '');
+  },
+  // { who, whos: [all his ids], name, wh, tg: his Telegram id | null, now: a store keeper today (not only in old counts) }
+  people() {
+    const c = WC.cfg(), out = [], wk = x => String(x || '').trim().toLowerCase(), since = UI.localDate(Date.now() - 14 * 864e5);
+    const on = Object.entries(c.stores).filter(([, s]) => s.on !== false), logins = Object.entries(c.logins || {});
+    for (const [who, s] of on) out.push({ who, whos: [who], name: s.name, wh: s.wh, tg: who, now: true });
+    const same = (wh, name) => out.find(k => wk(k.wh) === wk(wh) && WC.nameKey(k.name) === WC.nameKey(name));
+    for (const [who, l] of logins) {
+      // one Telegram and one login on the same warehouse are the same store keeper, however the two names are spelled
+      const alone = on.filter(([, s]) => wk(s.wh) === wk(l.wh)).length === 1 && logins.filter(([, x]) => wk(x.wh) === wk(l.wh)).length === 1;
+      const k = same(l.wh, l.name) || (alone ? out.find(x => wk(x.wh) === wk(l.wh)) : null);
+      if (k) k.whos.push(who); else out.push({ who, whos: [who], name: l.name, wh: l.wh, tg: null, now: true });
+    }
+    for (const s of c.subs) {
+      let k = out.find(x => x.whos.includes(s.who));
+      if (!k && (k = same(s.warehouse, s.name))) k.whos.push(s.who);
+      if (!k) out.push(k = { who: s.who, whos: [s.who], name: s.name, wh: s.warehouse, tg: null, now: false });
+      if (s.day >= since) k.now = true;
+    }
+    return out;
+  },
+  person(who) { return WC.people().find(k => k.whos.includes(who)) || { who, whos: [who], name: '', wh: '', tg: String(who).startsWith('sb_') ? null : who, now: false }; },
+  // the work period of the company: from the 16th to the 15th of the next month; n = -1 — the one before
+  period(day, n = 0) {
+    const y = +day.slice(0, 4), m = +day.slice(5, 7) - 1 - (+day.slice(8, 10) < 16 ? 1 : 0) + n, iso = (mo, d) => new Date(Date.UTC(y, mo, d)).toISOString().slice(0, 10);
+    const from = iso(m, 16), to = iso(m + 1, 15); return { from, to, name: `${UI.dm(from)} – ${UI.dm(to)}` };
+  },
+  // days from…to (ISO) on which a count is expected: every day but Sunday
+  workDays(from, to) { const out = []; for (let t = Date.parse(from); t <= Date.parse(to); t += 864e5) { const d = new Date(t); if (d.getUTCDay()) out.push(d.toISOString().slice(0, 10)); } return out; },
+  // «Сверить ещё раз» still waiting: asked after his last full count (from whichever id he sends)
+  asked(k) { const c = WC.cfg(), a = k.whos.map(w => c.again?.[w] || '').sort().at(-1), last = c.subs.filter(s => k.whos.includes(s.who) && !s.partial).at(-1); return a && (!last || a > last.at) ? a : null; },
+
+  // the store keeper's rating: per day the last full count (a recount is already merged into it) of the work period (16–15).
+  // rank — by the share of clean days among ALL days a count was due: a missed day is not a clean one, so a single good count never
+  // beats a person who counts every day. Then fewer missed, then fewer late ones
+  stats(who, n = 0) {
+    const c = WC.cfg(), dl = c.deadline || '10:00', t0 = UI.localDate(Date.now()), P = WC.period(t0, n), ppl = WC.people();
+    const passed = new Date().toTimeString().slice(0, 5) >= dl; // today is «missed» only after the deadline
+    const calc = k => {
+      const by = new Map(); for (const s of c.subs) if (!s.partial && k.whos.includes(s.who) && !(by.get(s.day)?.at > s.at)) by.set(s.day, s);
+      const rows = [...by.values()].sort((a, b) => (a.day < b.day ? -1 : 1)).map(s => { const v = WC.view(s); return { d: s.day, ok: !v.diff.length, n: v.diff.length, late: WC.hm(s.at) > dl, ch: Math.round(v.charged * 100) / 100 }; });
+      let streak = 0; for (let i = rows.length - 1; i >= 0 && rows[i].ok; i--) streak++;
       let best = 0, run = 0; for (const r of rows) { run = r.ok ? run + 1 : 0; best = Math.max(best, run); }
-      const mon = rows.filter(r => r.d.startsWith(m0));
-      return { days: rows.slice(-30), streak, best, month: { cnt: mon.length, clean: mon.filter(r => r.ok).length, onTime: mon.filter(r => !r.late).length, charged: Math.round(mon.reduce((t, r) => t + r.ch, 0) * 100) / 100 } };
+      const mon = rows.filter(r => r.d >= P.from && r.d <= P.to), first = rows[0]?.d;
+      const due = WC.workDays(P.from, P.to < t0 ? P.to : t0).filter(d => (!first || d >= first) && (d < t0 || passed || by.has(d)));
+      const missed = due.filter(d => !by.has(d)).length;
+      return { days: rows.slice(-30), streak, best, month: { from: P.from, to: P.to, cnt: mon.length, need: mon.length + missed, missed, clean: mon.filter(r => r.ok).length, onTime: mon.filter(r => !r.late).length, charged: Math.round(mon.reduce((t, r) => t + r.ch, 0) * 100) / 100 } };
     };
-    const all = [...by.keys()].map(w => ({ w, m: calc(w).month })).filter(x => x.m.cnt).sort((a, b) => b.m.clean / b.m.cnt - a.m.clean / a.m.cnt || (a.m.cnt - a.m.onTime) - (b.m.cnt - b.m.onTime));
-    const me = calc(who), k = all.findIndex(x => x.w === who);
-    return { ...me, rank: k >= 0 ? k + 1 : null, of: all.length, deadline: dl };
+    const me = ppl.find(k => k.whos.includes(who)) || WC.person(who), mine = calc(me);
+    const all = ppl.filter(k => k.now || k === me || n < 0).map(k => ({ k, m: k === me ? mine.month : calc(k).month })).filter(x => x.m.cnt || (x.k.now && x.m.need))
+      .sort((a, b) => b.m.clean / b.m.need - a.m.clean / a.m.need || a.m.missed - b.m.missed || (a.m.cnt - a.m.onTime) - (b.m.cnt - b.m.onTime));
+    const i = all.findIndex(x => x.k === me);
+    return { ...mine, rank: i >= 0 ? i + 1 : null, of: all.length, deadline: dl };
   },
   // «что заканчивается» on this warehouse (names and a status only — the count stays blind): from the warehouse low-stock report
   // (WC._low, fetched before publishing); «from» — another warehouse that has plenty
@@ -115,7 +158,7 @@ const WC = {
     const S = CRMLocal.engine.getState(), up = (S.wh.uploads || []).filter(u => u.warehouse === wh).sort((a, b) => (a.taken_at < b.taken_at ? 1 : -1))[0];
     const items = (up?.rows || []).filter(r => !WC.skipped(r)).map(r => ({ art: String(r.art), name: r.name, brand: r.brand || '' }));
     const K = WC.known(wh), known = {}; for (const a in K) if (Number(K[a].d)) known[a] = Number(K[a].d);
-    return { v: 1, role: 'store', who, name, warehouse: wh, skip: WC.skipList(), known, again: c.again?.[who] || null, stats: WC.stats(who), low: WC.lowFor(wh), branch: WC.branchOf(wh), deadline: c.deadline || '10:00', boss: AC.boss() || null, bot: bot || null, chat: typeof CHAT !== 'undefined' && CHAT.url ? CHAT.url() : null, at: new Date().toISOString(), recount: recount.map(a => ({ art: a, name: last.items.find(i => i.art === a)?.name || a })), items,
+    return { v: 1, role: 'store', who, name, warehouse: wh, skip: WC.skipList(), known, again: WC.asked(WC.person(who)), stats: WC.stats(who), low: WC.lowFor(wh), branch: WC.branchOf(wh), deadline: c.deadline || '10:00', boss: AC.boss() || null, bot: bot || null, chat: typeof CHAT !== 'undefined' && CHAT.url ? CHAT.url() : null, at: new Date().toISOString(), recount: recount.map(a => ({ art: a, name: last.items.find(i => i.art === a)?.name || a })), items,
       mode: c.mode || 'full', fullDay: Number(c.fullDay || 1), extra: Number(c.extra ?? 8), packs: c.packs || {} };
   },
   // store keepers with their own CRM login (Пользователи → role «Завсклад», «Имя в LINKO» = his warehouse): the same file as
@@ -128,6 +171,7 @@ const WC = {
     try {
       await WC.prep();
       const data = await AC.ownPeople('store'); // only this account's store keepers (see AC.ownPeople)
+      WC.setLogins(data);
       let n = 0; WC._lastSb ||= {};
       for (const p of data) {
         const file = WC.file('sb_' + p.id, p.full_name, p.linko_name, ''), key = JSON.stringify({ ...file, at: '' });
@@ -140,10 +184,19 @@ const WC = {
       return n;
     } finally { WC._busySb = false; }
   },
+  // the store keepers with a CRM login are remembered in ext.wcount.logins: a keeper who never counts must still be seen as «нет»
+  setLogins(ppl) {
+    const c = WC.cfg(), L = {}; for (const p of ppl.slice().sort((a, b) => (a.id < b.id ? -1 : 1))) L['sb_' + p.id] = { name: p.full_name, wh: p.linko_name };
+    if (JSON.stringify(c.logins || {}) !== JSON.stringify(L)) { c.logins = L; CRMLocal.touch(); }
+  },
+  async syncLogins() {
+    const me = window.AUTH?.profile; if (!window.AUTH?.sb || !me || ['agent', 'store'].includes(me.role) || window.CLOUD?.gate?.()) return;
+    try { WC.setLogins(await AC.ownPeople('store')); } catch { /* offline: the saved list stays */ }
+  },
   // the store keepers' cabinets + stores.json for the reminder
   async publish() {
     const c = WC.cfg(), cl = typeof AC !== 'undefined' ? AC.cloud() : null; if (!cl) return 0;
-    await WC.prep();
+    await WC.syncLogins(); await WC.prep();
     const on = Object.entries(c.stores).filter(([, s]) => s.on && s.wh);
     const bot = CRMLocal.ext().tg?.token ? await AC.bot() : '';
     WC._lastTg ||= {};
@@ -153,7 +206,9 @@ const WC = {
       await AC.gh(cl, 'PUT', 'agents/tg/' + who + '.json', { message: 'CRM: кабинет склада', content: AC.b64(JSON.stringify(file)) });
       WC._lastTg[who] = key;
     }
-    const sj = JSON.stringify({ deadline: c.deadline || '10:00', remind: c.remind || '09:00', app: AC.web() ? AC.miniUrl() : '', list: on.map(([who, s]) => ({ who, name: s.name, warehouse: s.wh })) });
+    const sj = JSON.stringify({ deadline: c.deadline || '10:00', remind: c.remind || '09:00', app: AC.web() ? AC.miniUrl() : '', 
+      // ids — all his ids: a count sent from the CRM login also counts as sent; who «sb_…» — no Telegram, only the supervisor is told
+      list: WC.people().filter(k => k.whos.some(w => c.stores[w]?.on || c.logins?.[w])).map(k => ({ who: k.who, ids: k.whos, name: k.name, warehouse: k.wh })) });
     if (WC._lastSj !== sj) { await AC.gh(cl, 'PUT', 'stores.json', { message: 'CRM: склады и срок сверки', content: AC.b64(sj) }); WC._lastSj = sj; }
     return on.length;
   },
@@ -189,17 +244,8 @@ EXT_PAGES.wcount = async el => {
   let whs = []; try { whs = (await CRMLocal.request('GET', '/api/wh/warehouses')).map(w => w.name); } catch { /* none */ }
   const tg = CRMLocal.ext().tg || {}, chats = { ...(tg.seen || {}) }; for (const v of Object.values(tg.chats || {})) if (v?.id) chats[v.id] = v;
   const stores = Object.entries(c.stores);
-  if (!WC._pub && stores.length) { WC._pub = true; WC.publish().catch(() => { WC._pub = false; }); }
-  // every store keeper: the Telegram ones from the settings + those with a CRM login who sent counts in the last 2 weeks
-  // one person can send from Telegram and from a CRM login (two different ids): same warehouse + same name = one keeper
-  const keepers = stores.map(([who, s]) => ({ who, whos: [who], name: s.name, wh: s.wh }));
-  const since = UI.localDate(Date.now() - 14 * 864e5);
-  const norm = x => String(x || '').trim().toLowerCase();
-  for (const s of c.subs) {
-    if (s.day < since) continue;
-    const k = keepers.find(k => k.whos.includes(s.who)) || keepers.find(k => norm(k.wh) === norm(s.warehouse) && norm(k.name) === norm(s.name));
-    if (k) { if (!k.whos.includes(s.who)) k.whos.push(s.who); } else keepers.push({ who: s.who, whos: [s.who], name: s.name, wh: s.warehouse });
-  }
+  if (!WC._pub && (stores.length || window.AUTH?.profile)) { WC._pub = true; WC.publish().catch(() => { WC._pub = false; }); }
+  const people = WC.people(), keepers = people.filter(k => k.now), since = UI.localDate(Date.now() - 14 * 864e5), sunday = !new Date().getDay();
   const todayOf = k => c.subs.filter(s => k.whos.includes(s.who) && s.day === t0 && !s.partial).at(-1);
   const waiting = c.subs.filter(s => s.day >= since && !s.partial && s.status !== 'ok' && s.status !== 'recount' && WC.view(s).diff.length);
   // which count is open: the chosen one, else the first of today that needs a decision, else the newest
@@ -212,12 +258,13 @@ EXT_PAGES.wcount = async el => {
 
   // ---------- tab «Сверка» ----------
   const cards = () => keepers.length ? `<div class="wk-cards">${keepers.map(k => {
-    const t = todayOf(k), v = t ? WC.view(t) : null, st = t ? WC.state(t, v) : null, tone = !t ? (late ? 'bad' : 'warn') : st[0];
-    const val = !t ? (late ? '✕ не прислана' : 'ждём до ' + esc(dl)) : v.diff.length ? `${v.diff.length} расх.` : '✓ сходится';
+    const t = todayOf(k), v = t ? WC.view(t) : null, st = t ? WC.state(t, v) : null, tone = !t ? (sunday ? '' : late ? 'bad' : 'warn') : st[0], mo = WC.stats(k.who).month;
+    const val = !t ? (sunday ? 'выходной' : late ? '✕ не прислана' : 'ждём до ' + esc(dl)) : v.diff.length ? `${v.diff.length} расх.` : '✓ сходится';
     return `<button type="button" class="wk-card ${tone}${t && t.id === WC.sel ? ' on' : ''}" ${t ? `data-open="${esc(t.id)}"` : 'disabled'}>
       <span class="t">${esc(k.wh)}</span><span class="v">${val}</span>
       <span class="s">${esc(k.name)}${t ? ` · в ${WC.hm(t.at)}${WC.hm(t.at) > dl ? ' <span class="wk-neg">поздно</span>' : ''}` : ''}</span>
-      ${t ? `<span class="s">${v.shortSum ? `<span class="wk-neg">−${$$(v.shortSum)}</span> ` : ''}${v.plusSum ? `<span class="wk-pos">+${$$(v.plusSum)}</span> · ` : ''}${esc(st[1])}${k.whos.some(w => c.again?.[w] > t.at) ? ' · 🔁 просим ещё раз' : ''}</span>` : ''}
+      ${t ? `<span class="s">${v.shortSum ? `<span class="wk-neg">−${$$(v.shortSum)}</span> ` : ''}${v.plusSum ? `<span class="wk-pos">+${$$(v.plusSum)}</span> · ` : ''}${esc(st[1])}${WC.asked(k) ? ' · 🔁 просим ещё раз' : ''}</span>` : ''}
+      ${mo.need ? `<span class="s">за период ${mo.cnt} из ${mo.need} дн.${mo.missed ? ` · <span class="wk-neg">пропущено ${mo.missed}</span>` : ''}</span>` : ''}
     </button>`; }).join('')}</div>` : UI.empty('Завскладов нет', 'Добавьте завсклада во вкладке «Настройки» и подключите ему кабинет склада в Telegram.', '<button class="btn" data-tab="set">Открыть настройки</button>');
 
   const decidable = () => sub && sub.status !== 'recount' && V.diff.length;
@@ -242,9 +289,9 @@ EXT_PAGES.wcount = async el => {
     const by = { diff: V.diff, short: V.short, plus: V.plus }[WC.f] || V.diff;
     const list = by.filter(hitQ).sort((a, b) => a.dd * (a.cost || 1) - b.dd * (b.cost || 1));
     const all = V.rows.filter(hitQ).sort((a, b) => (a.dd === 0) - (b.dd === 0) || String(a.name).localeCompare(String(b.name)));
-    const mine = c.subs.filter(s => s.who === sub.who && !s.partial), isLast = mine.at(-1)?.id === sub.id;
+    const man = WC.person(sub.who), mine = c.subs.filter(s => man.whos.includes(s.who) && !s.partial), isLast = mine.at(-1)?.id === sub.id;
     let streak = 0; for (let k = mine.length - 1; k >= 0 && WC.view(mine[k]).diff.length; k--) streak++;
-    const asked = c.again?.[sub.who] && c.again[sub.who] > sub.at;
+    const asked = WC.asked(man);
     return UI.panel(`${esc(sub.warehouse)} · ${UI.dateRu(sub.day)}, ${WC.hm(sub.at)}`, `
       <div class="wk-head"><span class="mut">${esc(sub.name)} · ${sub.short ? `короткая сверка (${f(sub.items.length)} из ${f(sub.total_items)})` : sub.again ? '🔁 повторная' : 'полная сверка'}${sub.round === 2 ? ' · 2-я попытка' : ''}</span>${UI.pill(st[0] === 'bad' ? 'crit' : st[0], st[1])}
         <span class="spacer"></span><label class="mut" style="display:flex;gap:6px;align-items:center">Другая сверка <select id="wcSel">${c.subs.slice().reverse().slice(0, 60).map(s => `<option value="${esc(s.id)}" ${s.id === sub.id ? 'selected' : ''}>${UI.dm(s.day)} · ${esc(s.warehouse)}${s.partial ? ' (пересчёт)' : s.again ? ' (повторная)' : ''}</option>`).join('')}</select></label></div>
@@ -260,31 +307,33 @@ EXT_PAGES.wcount = async el => {
         : list.length ? `<div class="wk-list">${list.map(item).join('')}</div>`
         : V.diff.length ? '<p class="mut">Ничего не найдено.</p>' : `<div class="wk-empty"><b>✓ Всё сходится с LINKO</b>недостача 0 · излишек 0${V.known.length ? `<br>📌 учтены постоянные разницы: ${V.known.length} поз.` : ''}</div>`}
       ${V.moved.length && WC.f !== 'all' ? `<details style="margin-top:8px"><summary class="mut">Сошлось после отгрузки во время сверки (${V.moved.length})</summary><ul>${V.moved.map(i => `<li>${esc(i.name)}: на начало ${f(i.linko)}, после отгрузки ${f(i.now)}, факт ${f(i.fact)}</li>`).join('')}</ul></details>` : ''}
-      ${isLast && V.diff.length && sub.status !== 'recount' ? `<div class="wk-banner ${streak >= 2 ? 'warn' : 'info'}" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center"><span style="flex:1 1 200px">${streak >= 2 ? `⚠ <b>${streak} сверки подряд с расхождением.</b> ` : ''}${asked ? `🔁 Повторная сверка запрошена в ${WC.hm(c.again[sub.who])} — ждём.` : 'Сомневаетесь в цифрах? Попросите пересчитать весь склад заново.'}</span><button class="btn gray sm" id="wcAgain">🔁 ${asked ? 'Напомнить ещё раз' : 'Сверить ещё раз'}</button></div>` : ''}
+      ${isLast && V.diff.length && sub.status !== 'recount' ? `<div class="wk-banner ${streak >= 2 ? 'warn' : 'info'}" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center"><span style="flex:1 1 200px">${streak >= 2 ? `⚠ <b>${streak} сверки подряд с расхождением.</b> ` : ''}${asked ? `🔁 Повторная сверка запрошена в ${WC.hm(asked)} — ждём.` : 'Сомневаетесь в цифрах? Попросите пересчитать весь склад заново.'}</span><button class="btn gray sm" id="wcAgain">🔁 ${asked ? 'Напомнить ещё раз' : 'Сверить ещё раз'}</button></div>` : ''}
       ${sub.status === 'recount' ? '' : `<div class="wk-foot needs-edit">${decidable() ? `<div class="prog"><span id="wcProg"></span><div class="bar2"><i id="wcBar"></i></div></div>` : '<span class="spacer"></span>'}<button class="btn" id="wcOk" type="button">${sub.status === 'ok' ? '✓ Сохранить решения' : V.diff.length ? '✓ Принять сверку' : '✓ Принять — всё сходится'}</button></div>`}`,
       { cls: 'w12' }) + (decidable() ? '<details class="mut" style="margin:-4px 4px 12px"><summary>Что значат решения?</summary><p>«✓ Ошибка учёта» — исправите в LINKO · «🔎 Пересорт» — нашлось или перепутали · «📌 Постоянная» — дальше такая разница считается нормой · «🗑 Брак» — спишете в LINKO · «💸 Удержать» — недостача с завсклада по себестоимости (сумму можно поправить). Разница = факт − LINKO.</p></details>' : '');
   };
 
   // ---------- tab «История» ----------
-  const days = [...new Set(c.subs.map(s => s.day))].sort().reverse().slice(0, 14);
+  // every calendar day, also those when nobody counted (Sundays only if there was a count)
+  const days = Array.from({ length: 14 }, (_, i) => UI.localDate(new Date(Date.now()).setHours(12, 0, 0, 0) - i * 864e5)).filter(d => new Date(d).getUTCDay() || c.subs.some(s => s.day === d));
   const history = () => {
     if (!c.subs.length) return UI.empty('Истории пока нет', 'Здесь будут все сверки по дням.');
     const freq = new Map(); for (const s of c.subs.filter(x => days.includes(x.day))) for (const i of WC.view(s).diff) { const k = s.warehouse + '|' + i.art, e = freq.get(k) || freq.set(k, { wh: s.warehouse, art: i.art, name: i.name, n: 0, ds: {} }).get(k); e.n++; e.ds[i.d] = (e.ds[i.d] || 0) + 1; }
     const often = [...freq.values()].filter(e => e.n >= 2).map(e => { const [d, n] = Object.entries(e.ds).sort((a, b) => b[1] - a[1])[0]; return { ...e, mode: Number(d), modeN: n }; }).sort((a, b) => b.n - a.n);
     const hist = c.subs.filter(s => !WC.hw || s.warehouse === WC.hw).slice().reverse();
-    const whos = [...new Set(c.subs.filter(x => x.day.startsWith(t0.slice(0, 7))).map(x => x.who))];
-    const R = whos.map(w => ({ w, s: WC.stats(w), sub: c.subs.filter(x => x.who === w).at(-1) })).sort((a, b) => (a.s.rank || 99) - (b.s.rank || 99));
-    const ch = []; for (const x of c.subs) for (const [art, d] of Object.entries(x.dec || {})) if (d.k === 'charge' && Number(d.sum) > 0) { const it = x.items.find(i => i.art === art); ch.push({ m: x.day.slice(0, 7), day: x.day, who: x.name, wh: x.warehouse, name: it?.name || art, d: (it?.fact ?? 0) - (it?.linko ?? 0), sum: Number(d.sum) }); }
-    const months = [...new Set(ch.map(x => x.m))].sort().reverse().slice(0, 3), people = [...new Set(ch.map(x => x.who + ' · ' + x.wh))];
+    const pn = WC.pr || 0, P = WC.period(t0, pn);
+    const R = people.map(k => ({ k, s: WC.stats(k.who, pn) })).filter(x => x.s.month.cnt || (x.k.now && x.s.month.need)).sort((a, b) => (a.s.rank || 99) - (b.s.rank || 99));
+    const ch = []; for (const x of c.subs) for (const [art, d] of Object.entries(x.dec || {})) if (d.k === 'charge' && Number(d.sum) > 0) { const it = x.items.find(i => i.art === art), k = people.find(p => p.whos.includes(x.who)); ch.push({ m: WC.period(x.day).from, day: x.day, who: k?.name || x.name, wh: x.warehouse, name: it?.name || art, d: (it?.fact ?? 0) - (it?.linko ?? 0), sum: Number(d.sum) }); }
+    const months = [...new Set(ch.map(x => x.m))].sort().reverse().slice(0, 3), folk = [...new Set(ch.map(x => x.who + ' · ' + x.wh))];
     return `<div class="grid">
-      ${UI.panel('Последние 14 дней', `<div class="tscroll"><table class="wk-mx"><thead><tr><th>День</th>${keepers.map(k => `<th class="n">${esc(k.wh)}</th>`).join('')}</tr></thead><tbody>${days.map(d => `<tr><td>${UI.dateRu(d)}</td>${keepers.map(k => { const s = c.subs.filter(x => x.who === k.who && x.day === d && !x.partial).at(-1); if (!s) return '<td class="n neg" style="cursor:default">нет</td>'; const v = WC.view(s); return `<td class="n ${v.diff.length ? 'neg' : 'pos'}" data-hs="${esc(s.id)}" title="Открыть сверку">${v.diff.length ? v.diff.length + ' расх.' : '✓'} <small class="mut">${WC.hm(s.at)}</small></td>`; }).join('')}</tr>`).join('')}</tbody></table></div>`, { cls: 'w12', sub: 'Нажмите на клетку — откроется эта сверка' })}
-      ${R.length ? UI.panel('🏆 Рейтинг завскладов — этот месяц', LX.table(['Место', 'Завсклад', 'Склад', '#Сверок', '#Без расхождений', '#Вовремя', '#Чисто подряд', '#Удержания'], R.map(x => `<tr><td><b>${x.s.rank === 1 ? '🥇' : x.s.rank === 2 ? '🥈' : x.s.rank === 3 ? '🥉' : x.s.rank || '—'}</b></td><td>${esc(x.sub?.name || x.w)}</td><td>${esc(x.sub?.warehouse || '')}</td><td class="n">${f(x.s.month.cnt)}</td><td class="n ${x.s.month.clean === x.s.month.cnt ? 'pos' : ''}"><b>${f(x.s.month.clean)}</b> <small class="mut">${x.s.month.cnt ? Math.round(x.s.month.clean / x.s.month.cnt * 100) + '%' : ''}</small></td><td class="n">${f(x.s.month.onTime)}</td><td class="n">${f(x.s.streak)} <small class="mut">лучший ${f(x.s.best)}</small></td><td class="n">${x.s.month.charged ? $$(x.s.month.charged) : '—'}</td></tr>`)), { cls: 'w12', sub: `Каждый завсклад видит свою строку в кабинете. Вовремя — до ${esc(dl)}.` }) : ''}
+      ${UI.panel('Последние 14 дней', `<div class="tscroll"><table class="wk-mx"><thead><tr><th>День</th>${keepers.map(k => `<th class="n">${esc(k.wh)}</th>`).join('')}</tr></thead><tbody>${days.map(d => `<tr><td>${UI.dateRu(d)}</td>${keepers.map(k => { const s = c.subs.filter(x => k.whos.includes(x.who) && x.day === d && !x.partial).at(-1); if (!s) return d === t0 && !late ? '<td class="n mut" style="cursor:default">ждём</td>' : '<td class="n neg" style="cursor:default">нет</td>'; const v = WC.view(s); return `<td class="n ${v.diff.length ? 'neg' : 'pos'}" data-hs="${esc(s.id)}" title="Открыть сверку">${v.diff.length ? v.diff.length + ' расх.' : '✓'} <small class="mut">${WC.hm(s.at)}</small></td>`; }).join('')}</tr>`).join('')}</tbody></table></div>`, { cls: 'w12', sub: 'Нажмите на клетку — откроется эта сверка' })}
+      ${UI.panel(`🏆 Рейтинг завскладов — ${P.name}`, `<div class="wk-tools">${[[0, 'Этот период'], [-1, 'Прошлый период']].map(([n, t]) => `<button type="button" class="wk-chip${pn === n ? ' on' : ''}" data-pr="${n}">${t} <small>${WC.period(t0, n).name}</small></button>`).join('')}</div>
+        ${R.length ? LX.table(['Место', 'Завсклад', 'Склад', '#Сверок', '#Пропущено', '#Без расхождений', '#Вовремя', '#Чисто подряд', '#Удержания'], R.map(x => { const m = x.s.month; return `<tr><td><b>${x.s.rank === 1 ? '🥇' : x.s.rank === 2 ? '🥈' : x.s.rank === 3 ? '🥉' : x.s.rank || '—'}</b></td><td>${esc(x.k.name)}</td><td>${esc(x.k.wh)}</td><td class="n"><b>${f(m.cnt)}</b> <small class="mut">из ${f(m.need)}</small></td><td class="n ${m.missed ? 'neg' : 'pos'}">${m.missed ? f(m.missed) : '✓ 0'}</td><td class="n ${m.need && m.clean === m.need ? 'pos' : ''}"><b>${f(m.clean)}</b> <small class="mut">${m.need ? Math.round(m.clean / m.need * 100) + '%' : ''}</small></td><td class="n">${f(m.onTime)}</td><td class="n">${f(x.s.streak)} <small class="mut">лучший ${f(x.s.best)}</small></td><td class="n">${m.charged ? $$(m.charged) : '—'}</td></tr>`; })) : '<p class="mut">За этот период сверок нет.</p>'}`, { cls: 'w12', sub: `Период — с 16 по 15 число. Место — по доле дней без расхождений из всех рабочих дней (кроме воскресенья): пропущенный день снижает место. Вовремя — до ${esc(dl)}.` })}
       ${often.length ? UI.panel('Расходятся постоянно', LX.table(['Склад', 'Товар', '#Раз за 14 дней', '#Чаще всего', ''], often.slice(0, 20).map(e => `<tr><td>${esc(e.wh)}</td><td>${esc(e.name)}</td><td class="n"><b>${e.n}</b></td><td class="n ${e.mode < 0 ? 'neg' : 'pos'}">${sign(e.mode)} <small class="mut">×${e.modeN}</small></td><td>${e.modeN >= 2 ? `<button class="btn gray sm needs-edit" data-kn="${esc(e.wh + '|' + e.art)}" data-kd="${e.mode}" data-knm="${esc(e.name)}">📌 Учитывать</button>` : ''}</td></tr>`)), { cls: 'w12', sub: 'Товар расходится раз за разом на одно и то же число? «📌 Учитывать» — дальше эта разница считается нормой' }) : ''}
       ${UI.panel('Все сверки', `<div class="wk-tools"><label class="mut">Склад <select id="wcHw"><option value="">все</option>${[...new Set(c.subs.map(s => s.warehouse))].sort().map(w => `<option ${w === WC.hw ? 'selected' : ''}>${esc(w)}</option>`).join('')}</select></label><span class="mut">всего: ${f(hist.length)} · нажмите строку, чтобы открыть</span></div>
         ${LX.table(['Когда', 'Склад', 'Завсклад', 'Вид', '#Позиций', '#Расх.', '#Недостача', '#Излишек', 'Итог'], hist.slice(0, WC.hn || 30).map(s => { const v = WC.view(s), st = WC.state(s, v); return `<tr class="row" data-hs="${esc(s.id)}" style="cursor:pointer"><td>${UI.dateRu(s.day)} <small class="mut">${WC.hm(s.at)}</small></td><td>${esc(s.warehouse)}</td><td>${esc(s.name)}</td><td>${s.partial ? 'пересчёт' : s.again ? '🔁 повторная' : s.short ? 'короткая' : 'полная'}${s.round === 2 ? ' · 2-я' : ''}</td><td class="n">${f(s.items.length)}</td><td class="n ${v.diff.length ? 'neg' : 'pos'}"><b>${v.diff.length || '✓'}</b></td><td class="n">${v.shortSum ? '−' + $$(v.shortSum) : '0'}</td><td class="n">${v.plusSum ? '+' + $$(v.plusSum) : '0'}</td><td>${UI.pill(st[0] === 'bad' ? 'crit' : st[0], st[1])}${v.charged ? ` 💸 ${$$(v.charged)}` : ''}</td></tr>`; }), { max: '460px' })}
         ${hist.length > (WC.hn || 30) ? '<div class="bar"><span class="spacer"></span><button class="btn gray sm" id="wcMore">Показать ещё</button></div>' : ''}`, { cls: 'w12' })}
-      ${ch.length ? UI.panel('💸 Удержания с завскладов', `<div class="tscroll"><table><thead><tr><th>Завсклад</th>${months.map(m => `<th class="n">${m.slice(5, 7)}.${m.slice(0, 4)}</th>`).join('')}</tr></thead><tbody>${people.map(p => `<tr><td>${esc(p)}</td>${months.map(m => { const t = ch.filter(x => x.who + ' · ' + x.wh === p && x.m === m).reduce((a, x) => a + x.sum, 0); return `<td class="n">${t ? '<b>' + $$(t) + '</b>' : '—'}</td>`; }).join('')}</tr>`).join('')}</tbody></table></div>
-        <details><summary class="mut">Все удержания (${ch.length})</summary>${LX.table(['День', 'Завсклад', 'Товар', '#Недостача', '#Сумма'], ch.slice().reverse().map(x => `<tr><td>${UI.dateRu(x.day)}</td><td>${esc(x.who)}</td><td>${esc(x.name)}</td><td class="n">${f(x.d)}</td><td class="n">${$$(x.sum)}</td></tr>`), { max: '320px' })}</details>`, { cls: 'w12', sub: 'По месяцам, из решений «Удержать»' }) : ''}
+      ${ch.length ? UI.panel('💸 Удержания с завскладов', `<div class="tscroll"><table><thead><tr><th>Завсклад</th>${months.map(m => `<th class="n">${WC.period(m).name}</th>`).join('')}</tr></thead><tbody>${folk.map(p => `<tr><td>${esc(p)}</td>${months.map(m => { const t = ch.filter(x => x.who + ' · ' + x.wh === p && x.m === m).reduce((a, x) => a + x.sum, 0); return `<td class="n">${t ? '<b>' + $$(t) + '</b>' : '—'}</td>`; }).join('')}</tr>`).join('')}</tbody></table></div>
+        <details><summary class="mut">Все удержания (${ch.length})</summary>${LX.table(['День', 'Завсклад', 'Товар', '#Недостача', '#Сумма'], ch.slice().reverse().map(x => `<tr><td>${UI.dateRu(x.day)}</td><td>${esc(x.who)}</td><td>${esc(x.name)}</td><td class="n">${f(x.d)}</td><td class="n">${$$(x.sum)}</td></tr>`), { max: '320px' })}</details>`, { cls: 'w12', sub: 'По периодам 16–15, из решений «Удержать»' }) : ''}
     </div>`;
   };
 
@@ -302,9 +351,10 @@ EXT_PAGES.wcount = async el => {
   const settings = () => { const knownAll = Object.entries(c.known || {}).flatMap(([wh, m]) => Object.entries(m || {}).map(([art, k]) => ({ wh, art, ...k })));
     return `<div class="grid">
     ${UI.panel('Завсклады', `<div class="wk-tools"><label class="mut">Сверка до <input id="wcDl" type="time" value="${esc(dl)}" style="width:110px"></label><label class="mut">Напомнить в <input id="wcRm" type="time" value="${esc(c.remind || '09:00')}" style="width:110px"></label></div>
-      <p class="mut" style="margin-top:0">Утром бот напомнит каждому завскладу (кто уже отправил — не получит); после срока напомнит ещё раз и сообщит вам, кто не прислал. По воскресеньям — нет.</p>
+      <p class="mut" style="margin-top:0">Утром бот напомнит каждому завскладу (кто уже отправил — не получит); после срока и ещё раз через 2 часа напомнит снова и сообщит вам, кто не прислал. По воскресеньям — нет.</p>
       ${stores.length ? `<div class="wk-list">${stores.map(([who, s]) => `<div class="wk-item"><div class="h"><div><div class="nm">${esc(s.name)} — ${esc(s.wh)}</div><small>Telegram: ${esc(chats[who]?.name || who)}${s.tgAt ? ` · кабинет с ${UI.dateRu(s.tgAt.slice(0, 10))}` : ' · кабинет не подключён'}</small></div></div>
-        <div class="row2"><button class="btn sm" data-tgc="${esc(who)}">📦 ${s.tgAt ? 'Подключить заново' : 'Подключить в Telegram'}</button><button class="btn gray sm danger" data-rm="${esc(who)}">Убрать</button></div></div>`).join('')}</div>` : '<p class="mut">Завскладов пока нет.</p>'}
+        <div class="row2"><button class="btn sm" data-tgc="${esc(who)}">📦 ${s.tgAt ? 'Подключить заново' : 'Подключить в Telegram'}</button><button class="btn gray sm danger" data-rm="${esc(who)}">Убрать</button></div></div>`).join('')}</div>` : keepers.length ? '' : '<p class="mut">Завскладов пока нет.</p>'}
+      ${people.filter(k => !k.tg && k.whos.some(w => c.logins?.[w])).map(k => `<div class="wk-banner warn">⚠ <b>${esc(k.name)} — ${esc(k.wh)}</b>: входит только по логину CRM, Telegram не подключён — утренние напоминания ему не приходят. Добавьте его Telegram ниже.</div>`).join('')}
       <h4 style="margin:16px 0 8px">Добавить завсклада</h4>
       <div class="form"><label>Имя<input id="wcN" maxlength="60" placeholder="например: Ахмад"></label><label>Склад<select id="wcW">${whs.map(w => `<option>${esc(w)}</option>`).join('')}</select></label>
       <label>Его Telegram<select id="wcT"><option value="">— выберите —</option>${Object.values(chats).filter(ch => !c.stores[ch.id]).map(ch => `<option value="${esc(ch.id)}">${esc(ch.name)}</option>`).join('')}</select><small class="mut">Нет в списке? Пусть нажмёт «Старт» в боте, затем «Обновить список» в «Telegram агентам».</small></label></div>
@@ -333,6 +383,7 @@ EXT_PAGES.wcount = async el => {
   el.querySelectorAll('[data-open]').forEach(b => b.onclick = () => { WC.sel = b.dataset.open; WC.f = 'diff'; WC.q = ''; re(); });
   el.querySelectorAll('[data-hs]').forEach(tr => tr.onclick = () => { WC.sel = tr.dataset.hs; WC.tab = 'now'; WC.f = 'diff'; WC.q = ''; re(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
   el.querySelectorAll('[data-f]').forEach(b => b.onclick = () => { WC.f = b.dataset.f; re(); });
+  el.querySelectorAll('[data-pr]').forEach(b => b.onclick = () => { WC.pr = Number(b.dataset.pr); re(); });
   el.querySelectorAll('[data-mv]').forEach(b => b.onclick = () => { WC.mv = b.dataset.mv; re(); });
   { const q = $('#wcQ', el); if (q) { if (WC._qf) { WC._qf = false; q.focus(); q.setSelectionRange(q.value.length, q.value.length); } q.oninput = () => { clearTimeout(WC._qt); WC._qt = setTimeout(() => { WC.q = q.value; WC._qf = true; re(); }, 300); }; } }
   { const s1 = $('#wcSel', el); if (s1) s1.onchange = e => { WC.sel = e.target.value; WC.f = 'diff'; re(); }; }
@@ -371,17 +422,17 @@ EXT_PAGES.wcount = async el => {
     ok.disabled = true;
     sub.dec = dec; sub.recount = []; sub.status = 'ok'; sub.decidedAt = new Date().toISOString(); delete WC.draft[sub.id]; await save();
     const total = charge.reduce((t, a) => t + dec[a].sum, 0);
-    try { await WC.notify(sub.who, `✓ Сверка ${esc(sub.warehouse)} за ${UI.dateRu(sub.day)} принята${charge.length ? `\n💸 Удержание за недостачу: <b>$${UI.fmt0(total)}</b>\n${charge.map(a => '• ' + esc(name(a)) + ' — $' + UI.fmt0(dec[a].sum)).join('\n')}` : ''}`); } catch { /* Telegram not reachable */ }
+    const tg1 = WC.person(sub.who).tg; if (tg1) try { await WC.notify(tg1, `✓ Сверка ${esc(sub.warehouse)} за ${UI.dateRu(sub.day)} принята${charge.length ? `\n💸 Удержание за недостачу: <b>$${UI.fmt0(total)}</b>\n${charge.map(a => '• ' + esc(name(a)) + ' — $' + UI.fmt0(dec[a].sum)).join('\n')}` : ''}`); } catch { /* Telegram not reachable */ }
     toast('Сверка принята' + (total ? ` · удержание $${UI.fmt0(total)}` : ''));
     // the next count that waits for a decision opens by itself
     const next = c.subs.find(s => s.day >= since && !s.partial && s.id !== sub.id && s.status !== 'ok' && s.status !== 'recount' && WC.view(s).diff.length); if (next) WC.sel = next.id;
     re();
   }; }
   { const ag = $('#wcAgain', el); if (ag) ag.onclick = async () => {
-    const tgo = !String(sub.who).startsWith('sb_');
+    const man = WC.person(sub.who), tgo = man.tg;
     if (!confirm(`Попросить ${sub.name} провести сверку склада ${sub.warehouse} ещё раз — полностью, все товары?${tgo ? '\nЕму придёт сообщение в Telegram.' : '\nВ его кабинете появится просьба пересчитать (Telegram у него не подключён — лучше ещё и позвоните).'}`)) return;
-    ag.disabled = true; c.again ||= {}; c.again[sub.who] = new Date().toISOString(); await save();
-    if (tgo) { try { await WC.notify(sub.who, `🔁 <b>Повторная сверка склада ${esc(sub.warehouse)}</b>\nРуководитель просит пересчитать склад ещё раз — <b>полностью, все товары</b>. Считайте внимательно: коробки и штуки, отложенное под заказы тоже.\nОткройте кабинет склада → «Начать сверку».`); } catch (e) { toast('Telegram: ' + e.message); } }
+    ag.disabled = true; c.again ||= {}; { const at = new Date().toISOString(); for (const w of man.whos) c.again[w] = at; } await save();
+    if (tgo) { try { await WC.notify(tgo, `🔁 <b>Повторная сверка склада ${esc(sub.warehouse)}</b>\nРуководитель просит пересчитать склад ещё раз — <b>полностью, все товары</b>. Считайте внимательно: коробки и штуки, отложенное под заказы тоже.\nОткройте кабинет склада → «Начать сверку».`); } catch (e) { toast('Telegram: ' + e.message); } }
     toast('🔁 Завскладу отправлена просьба сверить ещё раз'); re();
   }; }
   el.querySelectorAll('[data-mok]').forEach(b => b.onclick = () => { const x = (c.moves || []).find(m => m.id === b.dataset.mok); if (!x) return; x.ok = new Date().toISOString(); CRMLocal.touch(); re(); });
