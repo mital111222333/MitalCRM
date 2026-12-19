@@ -349,10 +349,10 @@ const FIELD = {
     const mo = hasRpt ? `<details class="fd-mo" id="fdMo"${FIELD.st.mo ? ' open' : ''}><summary><span class="fd-mob">${FIELD.ic('sun')} Утренний отчёт</span><span class="fd-rb ${ms[0]}">${esc(ms[1])}</span>${FIELD.ic('chev', 'fd-i fd-chev')}</summary><div class="rp">${RPT.morning(R.m)}</div></details>` : '';
     if (!r) return `<section class="fd-sec fd-day" id="fdDay">${head}${mo}${agentBox}${nav}<p class="mut">За этот день данных GPS нет.</p>${money}${FIELD.restReps(R.vr)}</section>`;
     const k = FIELD.agg([r]), L = r.linko || {};
-    const T0 = 7 * 60, T1 = 21 * 60, pos = t => Math.min(100, Math.max(0, (FIELD.minOfDay(t) - T0) / (T1 - T0) * 100));
+    const T0 = 7 * 60, T1 = 23 * 60, pos = t => Math.min(100, Math.max(0, (FIELD.minOfDay(t) - T0) / (T1 - T0) * 100));
     const stops = (r.stops || []).filter(s => FIELD.minOfDay(s.b) > T0 && FIELD.minOfDay(s.a) < T1);
-    const bar = `<div class="fd-tl" role="img" aria-label="День агента с 7:00 до 21:00: ${k.visits} визитов к клиентам, ${k.otherN} остановок не у клиентов">
-      ${[8, 10, 12, 14, 16, 18, 20].map(h => `<i class="fd-hr" style="left:${((h * 60 - T0) / (T1 - T0) * 100).toFixed(2)}%"><span>${h}</span></i>`).join('')}
+    const bar = `<div class="fd-tl" role="img" aria-label="День агента с 7:00 до 23:00: ${k.visits} визитов к клиентам, ${k.otherN} остановок не у клиентов">
+      ${[8, 10, 12, 14, 16, 18, 20, 22].map(h => `<i class="fd-hr" style="left:${((h * 60 - T0) / (T1 - T0) * 100).toFixed(2)}%"><span>${h}</span></i>`).join('')}
       ${stops.map(s => `<b class="fd-seg ${FIELD.kind(s)}" style="left:${pos(s.a).toFixed(2)}%;width:${Math.max(0.6, pos(s.b) - pos(s.a)).toFixed(2)}%" title="${FIELD.hm(s.a)}–${FIELD.hm(s.b)} ${esc(s.name || 'не у клиента')}"></b>`).join('')}
     </div><div class="fd-legend"><span><i class="sale"></i>заказ или оплата</span><span><i class="client"></i>клиент без итога</span><span><i class="rej"></i>отказ</span><span><i class="other"></i>стоял не у клиента</span><span><i class="drive"></i>в пути</span></div>`;
     const P = FIELD.pair(stops, R.vr);

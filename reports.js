@@ -104,7 +104,7 @@ const RPT = {
   // the result of a visit in plain words: [tone, short label, longer note]
   result(v) {
     const d = v.data || {}, o = d.order || {};
-    if (v.status === 'done' || (v.status === 'open' && d.order)) {
+    if (v.status === 'done' || ((v.status === 'open' || v.status === 'review') && d.order)) {
       if (o.made === true) return ['good', 'Заказ' + (o.sum ? ' · ' + RPT.money(o.sum, o.currency) : ''), o.what || ''];
       if (o.made === false) return ['warn', 'Без заказа', o.why_not || 'причину не назвал'];
       return ['good', 'Отчитался', ''];
@@ -112,6 +112,7 @@ const RPT = {
     if (v.status === 'absent') return ['mut', 'Клиента не было', ''];
     if (v.status === 'skipped') return ['mut', 'Не клиент', ''];
     if (v.status === 'missed') return ['crit', 'Не ответил', ''];
+    if (v.status === 'review') return ['wait', 'Агент проверяет отчёт', ''];
     if (v.status === 'open') return ['wait', 'Отвечает…', ''];
     return ['wait', RPT.live(v) ? 'У клиента сейчас' : 'Ждём ответ', ''];
   },
@@ -139,7 +140,7 @@ const RPT = {
   // ---------- 1. the day in four tiles ----------
   tiles(D, att) {
     const work = D.morning.filter(r => r.status !== 'off'), done = work.filter(r => r.status === 'done');
-    const vAll = D.visits.filter(r => r.status !== 'skipped'), vAns = vAll.filter(RPT.answered), vWait = vAll.filter(r => r.status === 'asked' || r.status === 'open');
+    const vAll = D.visits.filter(r => r.status !== 'skipped'), vAns = vAll.filter(RPT.answered), vWait = vAll.filter(r => r.status === 'asked' || r.status === 'open' || r.status === 'review');
     const orders = D.visits.filter(r => r.status === 'done' && r.data?.order?.made === true);
     const sum = orders.reduce((s, r) => s + (r.data.order.currency === 'UZS' ? 0 : Number(r.data.order.sum) || 0), 0);
     const crit = att.length, red = att.some(x => x.tone === 'crit');
@@ -231,7 +232,7 @@ const RPT = {
     const pay = [p.paid != null && `оплатил ${RPT.money(p.paid, p.currency)}`, (p.promise_amount || p.promise_date) && `обещал ${p.promise_amount ? RPT.money(p.promise_amount, p.currency) : ''}${p.promise_date ? ' до ' + RPT.dl(p.promise_date) : ''}`].filter(Boolean).join(', ');
     const tags = [f.debt > 0.5 && `долг ${RPT.usd(f.debt)}`, f.due > 0.5 && `${f.late ? 'просрочено' : 'к оплате'} ${RPT.usd(f.due)}`, f.linko && 'LINKO: ' + f.linko].filter(Boolean);
     const INT = { hot: 'готов покупать', warm: 'думает', cold: 'не интересно' };
-    const wait = v.status === 'asked' || v.status === 'open' ? `<p class="rp-dim">${RPT.live(v) ? 'Агент ещё у клиента — вопросы уже у него в Telegram.' : `Вопросы отправлены в ${RPT.hm(v.asked_at)}, агент ещё не ответил.`}</p>` : v.status === 'missed' ? '<p class="rp-dim">Агент так и не ответил про этот визит.</p>' : '';
+    const wait = v.status === 'asked' || v.status === 'open' ? `<p class="rp-dim">${RPT.live(v) ? 'Агент ещё у клиента — вопросы уже у него в Telegram.' : `Вопросы отправлены в ${RPT.hm(v.asked_at)}, агент ещё не ответил.`}</p>` : v.status === 'review' ? '<p class="rp-dim">Готовый отчёт у агента — ещё не подтверждён.</p>' : v.status === 'missed' ? '<p class="rp-dim">Агент так и не ответил про этот визит.</p>' : '';
     return `${RPT.flagsBox(v.flags)}${d.summary ? `<p class="rp-sum">${esc(d.summary)}</p>` : ''}${wait}<dl class="rp-dl">
         ${RPT.field('Полнота отчёта', RPT.scoreLine(v) ? `${RPT.scoreBadge(v)} ${esc(RPT.scoreLine(v).replace(/^\d\/7 — /, ''))}` : '')}
         ${RPT.field('Итог', esc([label, note].filter(Boolean).join(' — ')))}${RPT.field('Оплата', esc(pay))}${RPT.field('Интерес клиента', esc(INT[d.interest] || ''))}

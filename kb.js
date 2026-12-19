@@ -201,7 +201,7 @@ const KB = {
         p.paid ? '💵 оплата ' + KB.money(p.paid, p.currency) : '',
         p.promise_amount || p.promise_date ? '🤝 обещал' + (p.promise_amount ? ' ' + KB.money(p.promise_amount, p.currency) : '') + (p.promise_date ? ' к ' + UI.dm(p.promise_date) : '') : '',
         (d.competitors || []).length ? '🥊 ' + d.competitors.map(x => x.competitor).filter(Boolean).join(', ') : ''].filter(Boolean);
-      return `<li class="kb-f"><div class="kb-fm"><div class="kb-fx kb-vh"><b>${UI.dateRu(r.day)}</b><span>${esc(r.agent || '')}</span>${r.minutes ? `<span>${r.minutes} мин</span>` : ''}${r.status !== 'done' ? '<span>без отчёта</span>' : ''}</div>
+      return `<li class="kb-f"><div class="kb-fm"><div class="kb-fx kb-vh"><b>${UI.dateRu(r.day)}</b><span>${esc(r.agent || '')}</span>${r.minutes ? `<span>${r.minutes} мин</span>` : ''}${r.status === 'review' ? '<span>агент ещё не подтвердил</span>' : r.status !== 'done' ? '<span>без отчёта</span>' : ''}</div>
         <div class="kb-fd">${esc(d.summary || d.talk || '—')}</div>${tags.length ? `<div class="kb-fx">${tags.map(x => `<span>${esc(x)}</span>`).join('')}</div>` : ''}</div></li>`;
     };
     el.innerHTML = UI.panel('🚶 Последние визиты агентов', `<ul class="kb-fl">${rows.map(li).join('')}</ul>`, { cls: 'w12' });
@@ -379,6 +379,7 @@ window.EXT_PAGES.kb = async el => {
       ${UI.panel(`📷 Фото${e.photos.length ? ` (${e.photos.length})` : ''}`, e.photos.length ? KB.gallery(e.photos)
         : `<p class="mut" style="margin:0">${KB.photoNoSql ? 'Фото включатся после SQL 20261204000001_rivals_photos.sql (Supabase → SQL Editor).' : 'Фото пока нет. Агент присылает фото точки, полки или вывески своему ассистенту в Telegram — оно появится здесь. Можно добавить и самому.'}</p>`,
         { cls: 'w12', tools: KB.photoNoSql ? '' : '<label class="btn gray sm kb-up">＋ Фото<input type="file" accept="image/*" multiple hidden id="kbPh"></label>' })}
+      <div id="kbPr"></div>
       <div id="kbVis"></div>
       <div class="kb-quick panel"><textarea id="kbQt" rows="2" placeholder="Быстро записать: что нового о клиенте (цена, договор, с кем работает, что любит)…"></textarea>
         <div class="kb-qr"><select id="kbQc" aria-label="Раздел">${KB.CATS.map(([k, i, t]) => `<option value="${k}" ${k === 'note' ? 'selected' : ''}>${i} ${t}</option>`).join('')}</select><button class="btn" id="kbQs" type="button">Записать</button></div>
@@ -460,6 +461,8 @@ window.EXT_PAGES.kb = async el => {
       try { for (const fl of files) await KB.upload(fl, { kind: 'client', client: e.kbName || e.name, crm_client: e.inCrm ? e.name : null }); toast('Фото добавлено'); list = KB.build(d); draw(); }
       catch (err) { toast('Не удалось: ' + (err.message || err)); }
     };
+    // 19.12: the prices in his shop — bought / sold, the competitors' and ours (agentday.js)
+    if (typeof AD !== 'undefined') AD.clientPrices($('#kbPr', body), [...new Set([e.name, e.kbName].filter(Boolean))]).catch(() => {});
     KB.visitsInto($('#kbVis', body), e);
     $('#kbAdd', body).onclick = () => form(e);
     body.querySelectorAll('[data-addc]').forEach(b => b.onclick = () => form(e, { category: b.dataset.addc }));

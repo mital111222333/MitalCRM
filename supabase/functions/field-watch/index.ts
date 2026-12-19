@@ -18,7 +18,7 @@ const env = (k: string, d = '') => (Deno.env.get(k) ?? d).replace(/[​-‍﻿ 
 const SB = createClient(env('SUPABASE_URL'), env('SUPABASE_SERVICE_ROLE_KEY'), { auth: { persistSession: false } });
 const GH = () => ({ owner: env('GH_OWNER', 'mital111222333'), repo: env('GH_REPO', 'mitalcrm-data'), token: env('GH_TOKEN') });
 const TZ = 'Asia/Tashkent';
-const HOURS = { from: 7, to: 21 }; // watched hours, Tashkent time
+const HOURS = { from: 7, to: 23 }; // watched hours, Tashkent time (19.12: till 23 — agents are at clients till 20–22 at times)
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'Content-Type': 'application/json' } });
 const localDay = (ms: number) => new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(ms);
 const localHour = (ms: number) => +new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', hourCycle: 'h23' }).format(ms);
