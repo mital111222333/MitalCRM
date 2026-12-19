@@ -566,11 +566,11 @@
   }
   function openDoc(key) {
     const K = S.contracts || {}, html = K.docs?.[key]; if (!html) return;
-    const o = key[0] === 'o' ? (K.once || []).find(x => 'o' + x.id === key) : null, ct = key[0] === 'k' ? (K.long || []).find(x => 'k' + x.id === key) : null;
+    const o = key[0] === 'o' ? [...(K.once || []), ...(K.arch || [])].find(x => 'o' + x.id === key) : null, ct = key[0] === 'k' ? (K.long || []).find(x => 'k' + x.id === key) : null;
     const title = o ? `🧾 Договор №${esc(o.id)} · ${esc(o.client)}` : `📑 ${esc(ct?.title || 'Договор')}`, file = (o ? 'Договор-' + o.id : 'Шартнома-' + (ct?.id || '')) + '.png';
     const canShare = !!(navigator.canShare && navigator.share);
     const m = sheet(`<h3 style="margin:0 36px 8px 0">${title}</h3>
-      <div class="bar" style="flex-wrap:wrap;gap:6px;margin-bottom:8px">${canShare ? '<button class="btn sm" type="button" data-dsh>📤 Отправить картинкой</button>' : ''}<button class="btn gray sm" type="button" data-dpng>🖼 Сохранить картинку</button><button class="btn gray sm" type="button" data-dzoom>🔍 Крупнее</button>${o || ct ? `<button class="btn gray sm" type="button" data-cl="${esc((o || ct).client)}">👤 Карточка клиента</button>` : ''}</div>
+      <div class="bar" style="flex-wrap:wrap;gap:6px;margin-bottom:8px"><button class="btn sm" type="button" data-dpdf>📄 PDF — 2 экземпляра</button>${canShare ? '<button class="btn gray sm" type="button" data-dsh>📤 Отправить картинкой</button>' : ''}<button class="btn gray sm" type="button" data-dpng>🖼 Сохранить картинку</button><button class="btn gray sm" type="button" data-dzoom>🔍 Крупнее</button>${o || ct ? `<button class="btn gray sm" type="button" data-cl="${esc((o || ct).client)}">👤 Карточка клиента</button>` : ''}</div>
       <style>${K.css || ''}</style><div class="me-doc"><div class="me-doc-in">${html}</div></div><small class="mut" data-dmsg></small>`);
     const box = m.el.querySelector('.me-doc'), inn = m.el.querySelector('.me-doc-in'), doc = inn.firstElementChild;
     let big = false;
@@ -580,6 +580,21 @@
     m.el.querySelector('[data-dzoom]').onclick = e => { big = !big; e.target.textContent = big ? '🔍 По ширине экрана' : '🔍 Крупнее'; fit(); };
     const say = t => { m.el.querySelector('[data-dmsg]').textContent = t; };
     const blob = async () => { try { return await docPng(doc); } catch (e) { say('Не получилось сделать картинку: ' + (e.message || e)); return null; } };
+    // the PDF: to the phone's «share» window (it has «Печать» too), else as a download. Telegram's own window can do neither on some
+    // phones, so there the way out is said plainly: the same file is in the chat with the bot, or the cabinet in the phone's browser
+    m.el.querySelector('[data-dpdf]').onclick = async e => {
+      const b = e.currentTarget; b.disabled = true; say('Готовлю PDF…');
+      try {
+        const bl = await CPDF[o ? 'half' : 'full'](doc, K.css || ''), name = file.replace('.png', '.pdf'), f = new File([bl], name, { type: 'application/pdf' });
+        const phone = inTg || matchMedia('(pointer: coarse)').matches;
+        if (phone && canShare && navigator.canShare({ files: [f] })) { say(''); await navigator.share({ files: [f], title: name }); }
+        else if (inTg) {
+          say('Telegram здесь не умеет сохранять файлы. PDF есть в чате с ботом, или откройте кабинет в браузере:');
+          const w = document.createElement('button'); w.type = 'button'; w.className = 'btn gray sm'; w.style.marginLeft = '6px'; w.textContent = '🌐 Открыть в браузере'; w.onclick = () => TGA.openLink(location.origin + location.pathname); m.el.querySelector('[data-dmsg]').append(w);
+        } else { const a = document.createElement('a'); a.href = URL.createObjectURL(bl); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 20000); say('PDF сохранён — откройте и распечатайте'); }
+      } catch (x) { say(x.name === 'AbortError' ? '' : 'Не получилось сделать PDF: ' + (x.message || x)); }
+      b.disabled = false;
+    };
     m.el.querySelector('[data-dpng]').onclick = async () => { const b = await blob(); if (!b) return; const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = file; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 20000); say('Картинка сохранена'); };
     const sh = m.el.querySelector('[data-dsh]'); if (sh) sh.onclick = async () => { const b = await blob(); if (!b) return; const f = new File([b], file, { type: 'image/png' }); try { if (navigator.canShare({ files: [f] })) await navigator.share({ files: [f], title: file.replace('.png', '') }); else say('Этот телефон не умеет отправлять файлы — сохраните картинку'); } catch (e) { if (e.name !== 'AbortError') say('Не получилось отправить: ' + (e.message || e)); } };
   }
@@ -724,16 +739,16 @@
       const part = p => `<span class="${ST[p.st][1]}" style="white-space:nowrap">${ST[p.st][0]} ${dm(p.d || p.to)} ${$$(p.s ?? p.plan)}${p.paid != null && p.st !== 'paid' ? ` (опл. ${$$(p.paid)})` : ''}</span>`;
       // search: client, № of the invoice / contract, conditions — one box for both lists
       const ql = q.trim().toLowerCase(), hit = (...v) => !ql || v.some(x => String(x ?? '').toLowerCase().includes(ql));
-      const once = (K.once || []).filter(o => hit(o.client, o.id, '№' + o.id, o.cond)), long = (K.long || []).filter(k => hit(k.client, k.title, k.id)), t0 = tashToday();
+      const once = (K.once || []).filter(o => hit(o.client, o.id, '№' + o.id, o.cond)), long = (K.long || []).filter(k => hit(k.client, k.title, k.id)), arch = (K.arch || []).filter(o => hit(o.client, o.id, '№' + o.id, o.cond)), t0 = tashToday();
       const docBtn = key => (K.docs?.[key] ? ` data-doc="${esc(key)}" role="button" tabindex="0" style="cursor:pointer"` : '');
       // two separate sections (one-time orders can be 100+, so the long contracts used to sink to the very bottom)
-      if (ctab !== 'once' && ctab !== 'long') ctab = 'once';
+      if (!['once', 'long', 'arch'].includes(ctab)) ctab = 'once';
       const leftOf = o => o.parts.filter(p => p.st !== 'paid').reduce((t, p) => t + p.s, 0);
       // «⏰ Ближайшие оплаты» — the auto-reminder of the section: everything overdue plus what is due in the next 14 days
       // (if nothing is, the next 3 payments), nearest first
       const dues = ctab === 'once'
         ? once.flatMap(o => o.parts.filter(p => p.st !== 'paid').map(p => ({ client: o.client, d: p.d, s: p.s, late: p.st === 'late', what: `№${o.id}` })))
-        : long.flatMap(k => k.months.filter(m => m.st !== 'paid').map(m => ({ client: k.client, d: m.to, s: Math.max(0, m.plan - (m.paid || 0)), late: m.st === 'late', what: k.title })));
+        : ctab === 'arch' ? [] : long.flatMap(k => k.months.filter(m => m.st !== 'paid').map(m => ({ client: k.client, d: m.to, s: Math.max(0, m.plan - (m.paid || 0)), late: m.st === 'late', what: k.title })));
       dues.sort((a, b) => (b.late - a.late) || String(a.d).localeCompare(String(b.d)));
       const lim = new Date(Date.parse(t0 + 'T12:00:00Z') + 14 * 864e5).toISOString().slice(0, 10);
       let near = dues.filter(x => x.late || x.d <= lim); if (!near.length) near = dues.slice(0, 3);
@@ -744,7 +759,7 @@
           ${phone(x.client) ? `<div class="acts"><a class="btn gray sm" href="tel:${esc(phone(x.client))}">📞 Позвонить</a></div>` : ''}</div>`).join('')}</div>`, `Всего ждём ${$$(dues.reduce((t, x) => t + x.s, 0))} · просрочено ${$$(dues.filter(x => x.late).reduce((t, x) => t + x.s, 0))}`) : '';
       const lateN = L => L.length ? ` <b class="neg">· ${L.length}!</b>` : '';
       const chips = `<div class="bar"><input id="meQ" type="search" placeholder="🔎 Поиск: клиент, № договора" value="${esc(q)}" style="flex:1;min-width:0"></div>
-        <div class="chips"><button type="button" data-ct="once" class="${ctab === 'once' ? 'on' : ''}">🧾 Разовые и спец (${once.length})${lateN(once.filter(o => o.parts.some(p => p.st === 'late')))}</button><button type="button" data-ct="long" class="${ctab === 'long' ? 'on' : ''}">📑 Договоры (${long.length})${lateN(long.filter(k => k.months.some(m => m.st === 'late')))}</button></div>`;
+        <div class="chips"><button type="button" data-ct="once" class="${ctab === 'once' ? 'on' : ''}">🧾 Разовые и спец (${once.length})${lateN(once.filter(o => o.parts.some(p => p.st === 'late')))}</button><button type="button" data-ct="long" class="${ctab === 'long' ? 'on' : ''}">📑 Договоры (${long.length})${lateN(long.filter(k => k.months.some(m => m.st === 'late')))}</button><button type="button" data-ct="arch" class="${ctab === 'arch' ? 'on' : ''}">🗄 Архив (${arch.length})</button></div>`;
       const onceS = [...once.filter(leftOf), ...once.filter(o => !leftOf(o))];
       const none = what => `<p class="mut">${ql ? `По запросу «${esc(q)}» ничего не найдено.` : `${what} нет.`}</p>`;
       const tapHint = K.docs && Object.keys(K.docs).length ? ' Нажмите на договор — откроется его картинка, на имя клиента — карточка клиента.' : '';
@@ -755,7 +770,9 @@
         + (ctab === 'long' ? `${panel(`📑 Большие договоры (${long.length})`, long.length ? `<div class="cards">${long.map(k => { const late = k.months.filter(m => m.st === 'late'), tot = k.months.reduce((t, m) => t + m.plan, 0), paid = k.months.reduce((t, m) => t + (m.paid || 0), 0);
           return `<div class="ccard"${docBtn('k' + k.id)}><div class="top"><b>${esc(k.title)}</b><span class="amt">${$$(tot)}</span></div>
             <div class="meta"><span data-cl="${esc(k.client)}">👤 ${esc(k.client)}</span><span>с ${dm(k.start)} · ${k.months.length} мес.</span><span>оплачено ${$$(paid)}</span>${late.length ? `<span class="neg">просрочено месяцев: ${late.length}</span>` : ''}</div>
-            <div class="meta" style="margin-top:6px">${k.months.map(m => part({ ...m, d: m.to })).join('')}</div></div>`; }).join('')}</div>` : none('Больших договоров'), 'Сумма месяца должна прийти до последнего дня этого месяца договора.' + tapHint)}` : '');
+            <div class="meta" style="margin-top:6px">${k.months.map(m => part({ ...m, d: m.to })).join('')}</div></div>`; }).join('')}</div>` : none('Больших договоров'), 'Сумма месяца должна прийти до последнего дня этого месяца договора.' + tapHint)}` : '')
+        + (ctab === 'arch' ? panel(`🗄 Архив договоров (${arch.length})`, arch.length ? `<div class="cards">${arch.map(o => `<div class="ccard"${docBtn('o' + o.id)}><div class="top"><b data-cl="${esc(o.client)}">${esc(o.client)}</b><span class="amt">${$$(o.s)}</span></div>
+            <div class="meta"><span>№${esc(o.id)} от ${dRu(o.d)}</span>${o.spec ? '<span class="pill warn">спецпредложение</span>' : ''}${o.disc != null ? `<span>скидка ${esc(Math.round(o.disc * 10) / 10)}%</span>` : ''}</div></div>`).join('')}</div>` : none('Старых договоров'), 'Прежние накладные — уже закрытые или старые.' + tapHint) : '');
       body.querySelectorAll('[data-ct]').forEach(b => b.onclick = () => { ctab = b.dataset.ct; store.set('mital_ctab', ctab); draw(); window.scrollTo(0, 0); });
       search();
       return;

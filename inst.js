@@ -292,7 +292,7 @@ const INST = {
       const y = { id: x.id, title: $('#icT', m.el).value.trim(), accounts: acc, monthly: Number($('#icM', m.el).value) || 0, months: plan.length, plan: plan.slice(), start: $('#icS', m.el).value, agent: $('#icG', m.el).value.trim(), ...(pd >= 1 && pd <= 31 ? { payDay: Math.round(pd) } : {}), ...(d ? { days: d } : {}), ...(p ? { parts: p } : {}), ...(x.files?.length ? { files: x.files } : {}), doc };
       if (!y.accounts.length || !y.plan.some(v => v > 0) || !y.start) { toast('Заполните карточки клиента, план по месяцам и дату начала'); return; }
       const i = c.contracts.findIndex(k => k.id === y.id); if (i >= 0) c.contracts[i] = y; else c.contracts.push(y);
-      m.close(); INST.changed('Договор сохранён — автозагрузка посчитает закупки за 5 минут'); route();
+      m.close(); INST.changed('Договор сохранён — автозагрузка посчитает закупки за 5 минут'); route(); INST.ctAuto(y);
       if (andPrint) INST.ctPreview(y);
     };
     $('#icOk', m.el).onclick = () => save(false);
@@ -397,6 +397,27 @@ const INST = {
     setTimeout(() => fr.remove(), 120000);
   },
   ctFile(k) { const D = INST.docOf(k); return ('Шартнома-' + (D.no || k.id) + '-' + String(D.shop || k.title || '').replace(/[^\p{L}\p{N}]+/gu, '_').slice(0, 30) + '.png').replace(/_\.png$/, '.png'); },
+  ctAgent: k => k.agent || INST.agentOfClient(k.accounts?.[0] || k.title) || '',
+  // the long contract to its agent in Telegram as a PDF (two sheets = two copies). → 'ok' | 'same' | 'nochat' | 'notoken'; throws a Telegram error
+  async ctToAgent(k, docEl, force) {
+    const tg = CRMLocal.ext().tg || {}, a = INST.ctAgent(k), chat = tg.chats?.[a]?.id, D = INST.docOf(k), key = 'k' + k.id;
+    if (!tg.token) return 'notoken'; if (!chat) return 'nochat';
+    const sig = INVO.hash(INST.ctDoc(k)), was = INVO.sent()[key]; if (!force && was?.sig === sig) return 'same';
+    const P = INST.planOf(k), cap = [`📑 <b>Шартнома${D.no ? ' №' + esc(D.no) : ''}</b>`, `👤 Клиент: <b>${esc(D.shop || k.title || '')}</b>`, `💵 Сумма: <b>${INVO.money2(P.reduce((t, v) => t + v, 0))}</b> · ${P.length} мес., с ${UI.dateRu(k.start)}`,
+      '', '🖨 Распечатайте: 2 листа = 2 экземпляра — один клиенту, один вам. После каждой оплаты — подпись клиента.'].join('\n');
+    await INVO.sendPdf(chat, await CPDF.full(docEl, INST.ctCss()), INST.ctFile(k).replace(/\.png$/, '.pdf'), cap, a);
+    INVO.markSent(key, sig, a); return 'ok';
+  },
+  async ctAuto(k) {
+    if (INVO.cfg().form.tgAgent === false) return;
+    const box = document.createElement('div'); box.setAttribute('aria-hidden', 'true'); box.style.cssText = 'position:fixed;left:-30000px;top:0;visibility:hidden;pointer-events:none;width:800px';
+    try {
+      await INVO.loadRegions();
+      box.innerHTML = `<style>${INST.ctCss()}</style>${INST.ctDoc(k)}`; document.body.appendChild(box);
+      const d = box.querySelector('.kdoc'); INST.ctFit(d); const s = await INST.ctToAgent(k, d, false);
+      if (s === 'ok') toast('📨 Договор в PDF отправлен агенту ' + INST.ctAgent(k)); else if (s !== 'same') toast('Договор агенту не отправлен: нет Telegram у ' + (INST.ctAgent(k) || 'агента'));
+    } catch (e) { toast('Договор агенту не отправлен: ' + (e.message || e)); } finally { box.remove(); }
+  },
   // the preview with the same buttons as the special offer: print, picture, send, copy
   async ctPreview(k) {
     if (!k) return;
@@ -404,7 +425,7 @@ const INST = {
     const D = INST.docOf(k), canShare = !!(navigator.canShare && navigator.share);
     const m = modal(`<h3 style="margin:0 0 8px">📄 Шартнома №${esc(D.no || '—')} · ${esc(D.shop || k.title || '')}</h3><style>${INST.ctCss()}</style>
       <div class="bar" style="flex-wrap:wrap;gap:8px;margin-bottom:10px"><label class="mut" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="kpTwo"> 2 экземпляра (клиенту и нам)</label><span class="spacer"></span>
-        <button class="btn" id="kpPr" type="button">🖨 Печать</button><button class="btn gray" id="kpPng" type="button">🖼 Скачать картинкой</button>${canShare ? '<button class="btn gray" id="kpSh" type="button">📤 Отправить (Telegram…)</button>' : ''}<button class="btn gray" id="kpCp" type="button">📋 Копировать картинку</button><button class="btn gray" id="kpEd" type="button">Изменить</button><button class="btn gray" id="kpX" type="button">Закрыть</button></div>
+        <button class="btn" id="kpPr" type="button">🖨 Печать</button><button class="btn gray" id="kpPng" type="button">🖼 Скачать картинкой</button>${canShare ? '<button class="btn gray" id="kpSh" type="button">📤 Отправить (Telegram…)</button>' : ''}<button class="btn gray" id="kpCp" type="button">📋 Копировать картинку</button><button class="btn gray" id="kpAg" type="button">📨 Агенту (PDF)</button><button class="btn gray" id="kpEd" type="button">Изменить</button><button class="btn gray" id="kpX" type="button">Закрыть</button></div>
       <div style="max-height:70vh;overflow:auto"><div style="display:inline-block;max-width:100%;overflow:auto;border:1px solid var(--line-2,#ccc)">${INST.ctDoc(k)}</div></div>
       <p class="mut" style="font-size:12px;margin:6px 0 0">Договор на одном листе А4: распечатайте, подпишите и прикрепите скан в карточке клиента. Картинку можно сразу отправить в Telegram.</p>`);
     m.el.classList.add('wide');
@@ -412,6 +433,7 @@ const INST = {
     const blob = async () => { try { return await INVO.png(doc, INST.ctCss()); } catch (e) { toast('Не получилось сделать картинку: ' + (e.message || e) + '. Нажмите «Печать» → «Сохранить как PDF»'); return null; } };
     $('#kpX', m.el).onclick = m.close;
     $('#kpEd', m.el).onclick = () => { m.close(); INST.contractDialog(INST.cfg().contracts.find(x => x.id === k.id) || k); };
+    $('#kpAg', m.el).onclick = async e => { const b = e.currentTarget; b.disabled = true; try { const s = await INST.ctToAgent(k, doc, true); toast(s === 'ok' ? 'Договор отправлен агенту ' + INST.ctAgent(k) : s === 'notoken' ? 'Telegram-бот не настроен' : `У агента ${INST.ctAgent(k) || '—'} не привязан Telegram`); } catch (x) { toast('Не отправлено: ' + (x.message || x)); } b.disabled = false; };
     $('#kpPr', m.el).onclick = () => INST.ctPrint(doc.outerHTML, $('#kpTwo', m.el).checked ? 2 : 1);
     $('#kpPng', m.el).onclick = async () => { const bl = await blob(); if (!bl) return; const a = document.createElement('a'); a.href = URL.createObjectURL(bl); a.download = INST.ctFile(k); document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 20000); toast('Картинка сохранена'); };
     const sh = $('#kpSh', m.el); if (sh) sh.onclick = async () => { const bl = await blob(); if (!bl) return; const file = new File([bl], INST.ctFile(k), { type: 'image/png' }); try { if (navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: 'Шартнома №' + (D.no || '') }); else toast('Это устройство не умеет отправлять файлы — скачайте картинкой'); } catch (e) { if (e.name !== 'AbortError') toast('Не получилось отправить: ' + (e.message || e)); } };

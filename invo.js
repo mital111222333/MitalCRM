@@ -93,7 +93,21 @@ const INVO = {
     return String(c).trim().replace(/^./, s => s.toUpperCase());
   },
   // what is in the invoice (LINKO order product rows of the loaded period, or of an older order opened on «Заказы по дням»)
-  lines(id) { const same = l => String(l.order) === String(id), L = LX.model().lines.filter(same); return (L.length ? L : (LX.ordX?.lines || []).filter(same)).filter(l => l.qty - l.ret > 0.0001); },
+  // an invoice of an earlier period is not in the loaded data any more: its goods come from what was kept with the contract (snap.l)
+  lines(id) {
+    const same = l => String(l.order) === String(id), L = LX.model().lines.filter(same), live = L.length ? L : (LX.ordX?.lines || []).filter(same);
+    if (live.length) return live.filter(l => l.qty - l.ret > 0.0001);
+    return (INVO.cfg().orders[id]?.snap?.l || []).map(l => ({ order: String(id), product: l.product, qty: l.qty, ret: 0, sum: l.sum, bonus: !!l.bonus }));
+  },
+  // keep the goods with the contract, so that it can be opened whole at any time later. → true when something was saved
+  // r — its row while LINKO still has it: the LINKO discount (d0) is kept too, the prices of the contract are counted from it
+  keep(id, r) {
+    const x = INVO.cfg().orders[id]; if (!x?.snap) return false;
+    if (r && !r.old && x.d0 == null) x.d0 = Math.round((r.disc || 0) * 1000) / 1000;
+    const l = INVO.lines(id).map(v => ({ product: v.product, qty: INVO.qty(v), sum: Math.round(v.sum * 1e6) / 1e6, ...(v.bonus ? { bonus: 1 } : {}) }));
+    if (!l.length || JSON.stringify(l) === JSON.stringify(x.snap.l)) return false;
+    x.snap.l = l; return true;
+  },
   qty: l => Math.round((l.qty - l.ret) * 100) / 100,
   // the goods of the invoice: the price-list price, the agreed price and the sum. LINKO gives the price after its own discount of
   // the invoice (r.disc, kept as x.d0), so the price-list price is that price ÷ (1 − discount). The discount of the dialog makes the
@@ -149,7 +163,7 @@ const INVO = {
     const c = INVO.cfg(), x = { ...(c.orders[r.id] || {}) }, prev = x.bonusInv, s0 = r.s0 ?? r.s, today = UI.localDate(Date.now());
     for (const k of ['plan', 'days', 'sum', 'bonusInv', 'city', 'prices']) delete x[k];
     Object.assign(x, v);
-    x.snap = { c: r.client, a: r.agent, d: r.d, s: INVO.sumOf(x, s0), s0 };
+    x.snap = { c: r.client, a: r.agent, d: r.d, s: INVO.sumOf(x, s0), s0, ...(x.snap?.l ? { l: x.snap.l } : {}) };
     if (!x.ok) x.ok = today;
     c.orders[r.id] = JSON.parse(JSON.stringify(x));
     // the bonus invoice of the promotion: free while it is linked to this one
@@ -160,7 +174,8 @@ const INVO = {
       Object.assign(y, { free: r.id, spec: false, ok: y.ok || today, snap: b ? { c: b.client, a: b.agent, d: b.d, s: 0, s0: b.s0 ?? b.s } : { ...(y.snap || {}), s: 0 } });
       c.orders[x.bonusInv] = y;
     }
-    INVO.prune(); INST.changed('Накладная №' + r.id + ' сохранена — напоминания пересчитаются за 5 минут');
+    INVO.keep(r.id, r); INVO.prune(); INST.changed('Накладная №' + r.id + ' сохранена — напоминания пересчитаются за 5 минут');
+    INVO.auto([r]);
   },
   // a bonus invoice becomes a normal (paid) one again
   unfree(id, mainId) {
@@ -440,7 +455,7 @@ const INVO = {
     const canShare = !!(navigator.canShare && navigator.share);
     const m = modal(`<h3 style="margin:0 0 8px">📄 Разовый договор</h3>
       <style>${INVO.css()}</style>
-      <div class="bar" style="flex-wrap:wrap;gap:8px;margin-bottom:10px"><label class="mut" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="pvTwo"> 2 экземпляра на листе А4 (если нужно два)</label><label class="mut" style="display:flex;gap:6px;align-items:center" title="При «Печать» картинка договора и условия уходят агенту этого клиента. Уже отправленный без изменений — не повторяется."><input type="checkbox" id="pvTg" ${INVO.cfg().form.tgAgent !== false ? 'checked' : ''}> 📨 При печати — агенту в Telegram</label><span class="spacer"></span><button class="btn" id="pvPr" type="button">🖨 Печать</button><button class="btn gray" id="pvX" type="button">Закрыть</button></div>
+      <div class="bar" style="flex-wrap:wrap;gap:8px;margin-bottom:10px"><label class="mut" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="pvTwo"> 2 экземпляра на листе А4 (если нужно два)</label><label class="mut" style="display:flex;gap:6px;align-items:center" title="Договор в PDF и условия уходят агенту этого клиента сами: когда вы сохраняете накладную и при «Печать». Уже отправленный без изменений — не повторяется."><input type="checkbox" id="pvTg" ${INVO.cfg().form.tgAgent !== false ? 'checked' : ''}> 📨 Агенту в Telegram — PDF, 2 экземпляра</label><span class="spacer"></span><button class="btn" id="pvPr" type="button">🖨 Печать</button><button class="btn gray" id="pvX" type="button">Закрыть</button></div>
       <div style="max-height:68vh;overflow:auto">${rows.map((r, i) => `<div style="margin:0 0 14px"><div class="bar" style="flex-wrap:wrap;gap:6px;margin-bottom:6px"><b>№${esc(r.id)} · ${esc(r.client)}</b><span class="spacer"></span>
         <button class="btn gray sm" data-png="${i}" type="button">🖼 Скачать картинкой</button>${canShare ? `<button class="btn gray sm" data-share="${i}" type="button">📤 Отправить (Telegram…)</button>` : ''}<button class="btn gray sm" data-copy="${i}" type="button">📋 Копировать картинку</button><button class="btn gray sm" data-agent="${i}" type="button">📨 Агенту</button></div>
         <div class="mut" data-tgst="${i}" style="margin:0 0 6px;font-size:12.5px">${INVO.sentLine(r)}</div>
@@ -471,8 +486,30 @@ const INVO = {
   },
   print(rows) { INVO.preview(rows); },
 
-  // ---------- the contract to its agent in Telegram: the picture + what was agreed (sum, discount, term, schedule, bonus) ----------
-  // sent on «Печать» (once per version of the contract: a changed one goes again) or by the button «📨 Агенту»
+  // ---------- the contract to its agent in Telegram: a PDF with two copies + what was agreed (sum, discount, term, schedule, bonus) ----------
+  // sent by itself when an invoice is saved and on «Печать» (once per version of the contract: a changed one goes again), or by the button «📨 Агенту»
+  // the contracts of just saved invoices, one after another; the tick «📨 Агенту в Telegram» in the contract window switches it off
+  async auto(rows) {
+    if (INVO.cfg().form.tgAgent === false) return;
+    const n = { ok: 0, no: new Set(), bad: [] }; let box = null;
+    try {
+      await INVO.loadRegions();
+      box = document.createElement('div'); box.setAttribute('aria-hidden', 'true'); box.style.cssText = 'position:fixed;left:-30000px;top:0;visibility:hidden;pointer-events:none;width:800px';
+      box.innerHTML = `<style>${INVO.css()}</style><div></div>`; document.body.appendChild(box);
+      const map = new Map(INVO.list().map(o => [o.id, o]));
+      for (const r0 of rows) {
+        const r = map.get(String(r0.id)); if (!r || r.x.free) continue;
+        try {
+          box.lastElementChild.innerHTML = INVO.doc(r); const d = box.querySelector('.cdoc'); INVO.fit(d);
+          const k = await INVO.toAgent(r, d, false);
+          if (k === 'ok') { n.ok++; if (rows.length > 1) await new Promise(ok => setTimeout(ok, 1100)); } // Telegram: about one message a second to a chat
+          else if (k === 'nochat' || k === 'notoken') n.no.add(r.agent || 'без агента');
+        } catch (e) { n.bad.push(`№${r.id}: ${e.message || e}`); }
+      }
+    } catch (e) { n.bad.push(e.message || String(e)); } finally { box?.remove(); }
+    const t = [n.ok ? `📨 Договор в PDF отправлен агенту: ${n.ok}` : '', n.no.size ? `нет Telegram у: ${[...n.no].join(', ')}` : '', n.bad.length ? `не отправлено — ${n.bad.slice(0, 3).join('; ')}` : ''].filter(Boolean).join(' · ');
+    if (t) toast(t);
+  },
   hash: s => { let h = 5381; for (let i = 0; i < s.length; i++) h = (h * 33 + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36); },
   sent: () => (INVO.cfg().tgSent ||= {}),
   agentChat: r => (CRMLocal.ext().tg || {}).chats?.[r.agent]?.id || null,
@@ -492,20 +529,33 @@ const INVO = {
   },
   // → 'ok' | 'same' (this very version was already sent) | 'nochat' | 'notoken'; throws a Telegram error
   async toAgent(r, docEl, force) {
+    const id = String(r.id), busy = (INVO._busy ||= new Map());
+    while (busy.has(id)) await busy.get(id).catch(() => {}); // saved and printed at once: the second one sees what the first has sent
+    const p = INVO._toAgent(r, docEl, force); busy.set(id, p);
+    try { return await p; } finally { busy.delete(id); }
+  },
+  async _toAgent(r, docEl, force) {
     const tg = CRMLocal.ext().tg || {}, chat = INVO.agentChat(r);
     if (!tg.token) return 'notoken'; if (!chat) return 'nochat';
-    const sig = INVO.hash(docEl.outerHTML), was = INVO.sent()[r.id];
-    if (!force && was?.sig === sig) return 'same';
-    const blob = await INVO.png(docEl), cap = INVO.caption(r), fd = new FormData();
-    fd.append('chat_id', chat); fd.append('photo', blob, INVO.fileName(r)); fd.append('parse_mode', 'HTML');
-    fd.append('caption', cap.length <= 1000 ? cap : cap.split('\n').slice(0, 2).join('\n'));
-    let res; try { res = await fetch(`https://api.telegram.org/bot${tg.token}/sendPhoto`, { method: 'POST', body: fd }); } catch { throw new Error('Нет связи с Telegram'); }
+    const sig = INVO.hash(INVO.doc(r)), was = INVO.sent()[r.id]; // of the text itself: the drawn table gets marks of xgrid.js later
+    if (!force && was?.sig === sig && was.pdf) return 'same';
+    const cap = INVO.caption(r) + '\n\n🖨 Распечатайте: на листе 2 экземпляра — один клиенту, один вам. После каждой оплаты — подпись клиента.';
+    await INVO.sendPdf(chat, await CPDF.half(docEl, INVO.css()), INVO.fileName(r).replace(/\.png$/, '.pdf'), cap, r.agent);
+    INVO.markSent(r.id, sig, r.agent); return 'ok';
+  },
+  async sendPdf(chat, blob, name, cap, agent) {
+    const fd = new FormData(), long = cap.length > 1000;
+    fd.append('chat_id', chat); fd.append('document', blob, name); fd.append('parse_mode', 'HTML');
+    fd.append('caption', long ? cap.split('\n').slice(0, 2).join('\n') : cap);
+    let res; try { res = await fetch(`https://api.telegram.org/bot${(CRMLocal.ext().tg || {}).token}/sendDocument`, { method: 'POST', body: fd }); } catch { throw new Error('Нет связи с Telegram'); }
     const j = await res.json().catch(() => ({}));
-    if (!j.ok) throw new Error(res.status === 403 ? `${r.agent} не запускал бота или заблокировал его` : j.description || 'Ошибка Telegram ' + res.status);
-    if (cap.length > 1000) await TG.send(chat, cap);
-    const S = INVO.sent(); S[r.id] = { sig, at: new Date().toISOString(), a: r.agent };
+    if (!j.ok) throw new Error(res.status === 403 ? `${agent} не запускал бота или заблокировал его` : j.description || 'Ошибка Telegram ' + res.status);
+    if (long) await TG.send(chat, cap);
+  },
+  markSent(id, sig, agent) {
+    const S = INVO.sent(); S[id] = { sig, at: new Date().toISOString(), a: agent, pdf: 1 };
     const ids = Object.keys(S); if (ids.length > 400) ids.sort((a, b) => String(S[a].at).localeCompare(String(S[b].at))).slice(0, ids.length - 400).forEach(k => delete S[k]);
-    CRMLocal.touch(); return 'ok';
+    CRMLocal.touch();
   },
   sentLine(r) {
     const tg = CRMLocal.ext().tg || {}, s = INVO.sent()[r.id];
@@ -609,7 +659,7 @@ EXT_PAGES.invo = async el => {
   body.querySelectorAll('[data-sel]').forEach(b => b.onchange = () => { if (b.checked) INVO.sel.add(b.dataset.sel); else INVO.sel.delete(b.dataset.sel); });
   const allBox = $('#ivAll', body); if (allBox) allBox.onchange = () => { body.querySelectorAll('[data-sel]').forEach(b => { b.checked = allBox.checked; if (b.checked) INVO.sel.add(b.dataset.sel); else INVO.sel.delete(b.dataset.sel); }); };
   const ps = $('#ivPrSel', body); if (ps) ps.onclick = () => { const l = all.filter(r => INVO.sel.has(r.id)); if (!l.length) return toast('Отметьте накладные галочкой слева'); INVO.preview(l); };
-  const sa = $('#ivStdAll', body); if (sa) sa.onclick = () => { if (!confirm(`Оставить стандартный срок у ${newStd.length} обычных накладных?`)) return; const d = UI.localDate(Date.now()); for (const r of newStd) c.orders[r.id] = { ...(c.orders[r.id] || {}), disc: r.disc, spec: false, ok: d, snap: { c: r.client, a: r.agent, d: r.d, s: r.s } }; INVO.prune(); INST.changed('Стандартный срок подтверждён: ' + newStd.length); re(); };
+  const sa = $('#ivStdAll', body); if (sa) sa.onclick = () => { if (!confirm(`Оставить стандартный срок у ${newStd.length} обычных накладных?${F.tgAgent !== false ? ' Агенты получат их в Telegram в PDF.' : ''}`)) return; const d = UI.localDate(Date.now()); for (const r of newStd) c.orders[r.id] = { ...(c.orders[r.id] || {}), disc: r.disc, spec: false, ok: d, snap: { c: r.client, a: r.agent, d: r.d, s: r.s } }; for (const r of newStd) INVO.keep(r.id, r); INVO.prune(); INST.changed('Стандартный срок подтверждён: ' + newStd.length); INVO.auto(newStd); re(); };
   const fs = $('#ifSave', body); if (fs) fs.onclick = () => { Object.assign(F, { company: $('#ifC', body).value.trim(), city: $('#ifT', body).value.trim(), cities: $('#ifA', body).value.trim(), std: Number($('#ifS', body).value) || 0, signers: $('#ifG', body).value.split('\n').map(s => s.trim()).filter(Boolean) }); CRMLocal.touch(); toast('Форма сохранена'); re(); };
   const dm = $('#ifDemo', body); if (dm) dm.onclick = () => { const d = UI.localDate(Date.now()); INVO.preview([{ id: '12345', d, client: 'Пример клиента', agent: 'Агент', s: 1500, disc: 15, bonusItems: ['Акция 2+1: Масло Mitanol 5W-30 4 л × 2', 'Сервисная книжка × 10'], x: { plan: [{ d: INVO.addMonths(d, 1), s: 750 }, { d: INVO.addMonths(d, 2), s: 750 }], cond: 'Mitanol 5W-30 — $20 за шт.' } }]); };
 };

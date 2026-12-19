@@ -142,6 +142,9 @@ window.ME_UZ = [
   // contracts: search, the contract picture, the client card
   ['🔎 Поиск: клиент, № договора', '🔎 Qidiruv: mijoz, shartnoma №'], ['ничего не найдено', 'hech narsa topilmadi'], ['По запросу', 'Soʻrov boʻyicha'],
   ['Нажмите на договор — откроется его картинка, на имя клиента — карточка клиента.', 'Shartnomani bosing — rasmi ochiladi, mijoz nomini bosing — mijoz kartasi ochiladi.'],
+  ['📄 PDF — 2 экземпляра', '📄 PDF — 2 nusxa'], ['Готовлю PDF…', 'PDF tayyorlanmoqda…'], ['PDF сохранён — откройте и распечатайте', 'PDF saqlandi — ochib chop eting'], ['Не получилось сделать PDF:', 'PDF qilib boʻlmadi:'],
+  ['Telegram здесь не умеет сохранять файлы. PDF есть в чате с ботом, или откройте кабинет в браузере:', 'Telegram bu yerda fayl saqlay olmaydi. PDF bot bilan chatda bor yoki kabinetni brauzerda oching:'], ['🌐 Открыть в браузере', '🌐 Brauzerda ochish'],
+  ['🗄 Архив договоров', '🗄 Shartnomalar arxivi'], ['🗄 Архив', '🗄 Arxiv'], ['Старых договоров нет.', 'Eski shartnomalar yoʻq.'], ['Прежние накладные — уже закрытые или старые.', 'Oldingi yuk xatlari — yopilgan yoki eski.'],
   ['📤 Отправить картинкой', '📤 Rasm qilib yuborish'], ['🖼 Сохранить картинку', '🖼 Rasmni saqlash'], ['🔍 Крупнее', '🔍 Kattaroq'], ['🔍 По ширине экрана', '🔍 Ekran kengligida'],
   ['👤 Карточка клиента', '👤 Mijoz kartasi'], ['Картинка сохранена', 'Rasm saqlandi'], ['Не получилось сделать картинку:', 'Rasm qilib boʻlmadi:'],
   ['Этот телефон не умеет отправлять файлы — сохраните картинку', 'Bu telefon fayl yubora olmaydi — rasmni saqlang'],

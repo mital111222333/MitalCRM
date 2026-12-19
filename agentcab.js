@@ -112,9 +112,19 @@ const AC = {
     });
     const onceL = once.sort((a, b) => String(b.d).localeCompare(String(a.d))).slice(0, 120);
     // the paper contract of each one (the same picture the supervisor opens): o<invoice id> — one-time, k<contract id> — long
-    const docs = await AC.docs(onceL, cfg.contracts.filter(k => long.some(x => x.id === String(k.id)))).catch(e => { console.warn('cabinet: contract pictures', e); return {}; });
+    // the archive: every other confirmed invoice of the agent's clients (paid long ago, earlier periods), so any contract can be opened at any time
+    const have = new Set(onceL.map(o => o.id)), arch = [], live = new Map(INVO.list().map(r => [r.id, r])); let kept = false;
+    for (const [id, x] of Object.entries(cfg.orders || {})) {
+      if (!x.ok || x.free || !x.snap?.c) continue;
+      if (!x.snap.l && INVO.keep(id, live.get(id))) kept = true; // contracts confirmed before the goods were kept with them
+      if (have.has(id) || (INST.agentOfClient(x.snap.c) || x.snap.a) !== agent) continue;
+      arch.push({ client: x.snap.c, id, d: x.snap.d, s: r2(x.snap.s), cond: txt(x.cond || ''), spec: !!x.spec, disc: x.disc ?? null });
+    }
+    if (kept) CRMLocal.touch();
+    arch.sort((a, b) => String(b.d).localeCompare(String(a.d))); arch.splice(300);
+    const docs = await AC.docs([...onceL, ...arch], cfg.contracts.filter(k => long.some(x => x.id === String(k.id)))).catch(e => { console.warn('cabinet: contract pictures', e); return {}; });
     const css = Object.keys(docs).length ? INVO.css() + INST.ctCss() : '';
-    return { cal, contracts: { once: onceL, long, docs, css }, st };
+    return { cal, contracts: { once: onceL, long, arch, docs, css }, st };
   },
   // contracts drawn as the CRM draws them (INVO.doc / INST.ctDoc), shrunk to their sheet, as ready HTML: the cabinet only shows it.
   // Laid out off screen once; the same input gives the same picture from the cache (the cabinets are published every few minutes)
@@ -132,7 +142,8 @@ const AC = {
       const v = (d ? d.outerHTML : html).replace(/>\n\s+</g, '><'); AC._docC.set(html, v); return v;
     };
     try {
-      for (const o of once) { try { out['o' + o.id] = put(INVO.doc(INVO.rowOf({ id: o.id, date: o.d, client: o.client, sum: o.s })), INVO.fit, '.cdoc'); } catch (e) { console.warn('contract picture', o.id, e); } }
+      const rows = new Map(INVO.list().map(r => [r.id, r])), rowOf = o => rows.get(String(o.id)) || INVO.rowOf({ id: o.id, date: o.d, client: o.client, sum: o.s }, rows);
+      for (const o of once) { try { out['o' + o.id] = put(INVO.doc(rowOf(o)), INVO.fit, '.cdoc'); } catch (e) { console.warn('contract picture', o.id, e); } }
       for (const k of cts) { try { out['k' + k.id] = put(INST.ctDoc(k), INST.ctFit, '.kdoc'); } catch (e) { console.warn('contract picture', k.id, e); } }
     } finally { box.remove(); }
     if (AC._docC.size > 3000) AC._docC.clear();
