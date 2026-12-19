@@ -243,6 +243,28 @@ table.xg tbody td.xa{outline:2px solid #3b82f6;outline-offset:-2px}
 .xg-wrap:focus{outline:none}
 .xg-status{display:flex;flex-wrap:wrap;gap:4px 16px;justify-content:space-between;align-items:center;padding:6px 4px 0;font-size:12px;min-height:22px}
 .xg-status #xgSum{font-weight:600;font-variant-numeric:tabular-nums}
+.an-sub{display:none}
+/* «Аналитика» on a computer: the page is exactly one screen and never scrolls, only the rows inside the table do */
+@media screen and (min-width:700px) and (min-height:480px){
+html:has(#xgW),body:has(#xgW){overflow:hidden}
+.shell:has(#xgW){height:100vh;height:100dvh;min-height:0;display:flex;flex-direction:column}
+.shell:has(#xgW)>*{flex:none}
+.shell:has(#xgW)>.hubwrap{padding-top:10px}
+.shell:has(#xgW)>main{flex:1 1 0;min-height:0;width:100%;max-width:none;box-sizing:border-box;padding-top:10px;padding-bottom:10px;display:flex;flex-direction:column}
+main:has(#xgW)>.page-head,.an-full>.panel>.ph{display:none}
+main:has(#xgW)>#repBody,.grid.an-full{flex:1 1 0;min-height:0;display:flex;flex-direction:column}
+.grid.an-full{margin:0}
+.an-full>.panel{flex:1 1 0;min-height:0;display:flex;flex-direction:column;padding:10px 12px 8px}
+.an-full>.panel>*{flex:none}
+.an-full .bar{margin-bottom:8px;gap:8px}
+.an-full .bar select{max-width:170px}
+.an-full .xg-wrap{flex:1 1 0;height:auto;min-height:0;overscroll-behavior:contain}
+.an-full .an-sub{display:inline}
+}
+@media screen and (min-width:901px) and (max-width:1500px) and (min-height:480px){.an-full .bar{gap:6px}.an-full .bar select{max-width:140px}.an-full .an-dates{gap:6px}.an-full .an-d{padding:0 9px;gap:5px;font-size:13px}.an-full .bar .btn{padding-left:10px;padding-right:10px}}
+/* the AI button sits under the table, not on its corner */
+@media screen and (min-width:901px) and (min-height:480px){body:has(#xgW) #cpBtn{width:38px;height:38px;font-size:17px;right:24px;bottom:12px}}
+@media screen and (min-width:700px) and (max-width:900px) and (min-height:480px){.shell:has(#xgW)>main{padding-bottom:calc(92px + env(safe-area-inset-bottom))}}
 @media print{.xg-wrap{height:auto!important;overflow:visible}.xg-status{display:none}}`;
   document.head.appendChild(st);
 }
@@ -310,8 +332,7 @@ const REPDATES = {
 };
 // «Аналитика» (Деньги → Аналитика): все клиенты в одной таблице с фильтрами и правкой
 REP.anShell = (el, d) => {
-  el.innerHTML = `<div class="page-head"><div><h2>Аналитика</h2><div class="sub">${d.empty ? 'Нет загруженных данных' : `Все клиенты в одной таблице · данные на <b>${UI.dateRu(d.upload.taken_at)}</b> · период ${UI.dateRu(d.upload.period_from)} — ${UI.dateRu(d.upload.period_to)} · суммы в долларах`}</div></div><div class="actions no-print"><button class="btn gray" id="rRem">🔔 Напоминания</button><button class="btn gray" id="rCsv">⬇ Excel (CSV)</button></div></div><div id="repBody"></div>`;
-  const rb = $('#rRem', el); if (rb) rb.onclick = () => (typeof REMIND !== 'undefined' ? REMIND.dialog() : toast('Обновите страницу'));
+  el.innerHTML = `<div class="page-head"><div><h2>Аналитика</h2><div class="sub">${d.empty ? 'Нет загруженных данных' : `Все клиенты в одной таблице · данные на <b>${UI.dateRu(d.upload.taken_at)}</b> · период ${UI.dateRu(d.upload.period_from)} — ${UI.dateRu(d.upload.period_to)} · суммы в долларах`}</div></div></div><div id="repBody"></div>`;
   return $('#repBody', el);
 };
 EXT_PAGES.rdebt = el => REP.debt(el, 'plan');
@@ -350,14 +371,15 @@ REP.debt = async (el, mode) => {
     ${UI.panel('Весь долг по сроку', CH.hbars(REP.BUCKETS.map(([k, n, color]) => ({ label: n, value: sumB(debtors, k), color, sub: `${debtors.filter(c => c.bucket === k).length} кл.` })), { fmt: UI.fmt0 }), { cls: 'w5' })}
   </div>`;
   const HINT = 'Как в Excel:\n• Название столбца — фильтр и сортировка. Перетащите заголовок — столбец встанет в другое место. Потяните за правый край заголовка — ширина (двойной клик — вернуть).\n• Выделите ячейки мышкой (или Shift + стрелки) — внизу сумма, среднее, мин и макс. Ctrl+C — скопировать в Excel.\n• Стрелки — ходить по ячейкам, Enter — править (Агент, План продаж, План сбора, Дата оплаты, Ещё оплатит, Заметка), Esc — отмена.\n• «Столбцы» — показать или скрыть, порядок; «Вид» — готовые и свои наборы столбцов и фильтров.\n• Красная дата — уже прошла. «Остаток клиента» = план сбора минус собрано.';
-  const gridHtml = () => `    ${UI.panel('Все клиенты', `<div class="bar">${REP.agentFilter(d, S.agent)}<span class="an-dates" role="group" aria-label="За какие дни">${[['rFrom', 'От', dA], ['rTo', 'До', dB]].map(([id, t, v]) => `<label class="an-d${own ? ' on' : ''}"><span>📅 ${t}</span><input type="date" id="${id}" value="${v}" min="2020-01-01" max="${REP.today()}" aria-label="${t} какого дня"></label>`).join('')}${own ? '<button class="btn gray sm" id="rPer" type="button" title="Вернуть текущий период плана">✕ Этот период</button>' : ''}</span><select id="xgView" aria-label="Вид таблицы" title="Готовые и ваши наборы столбцов и фильтров"></select><button class="btn gray sm" id="xgCols" type="button">▦ Столбцы</button><span class="spacer"></span><button class="btn gray sm" id="xgReset" style="display:none">✕ Снять все фильтры</button><button class="btn gray sm" id="xgHelp" type="button" title="${esc(HINT)}" aria-label="Подсказка">?</button></div>
+  const gridHtml = () => `    ${UI.panel('Все клиенты', `<div class="bar">${REP.agentFilter(d, S.agent)}<span class="an-dates" role="group" aria-label="За какие дни">${[['rFrom', 'От', dA], ['rTo', 'До', dB]].map(([id, t, v]) => `<label class="an-d${own ? ' on' : ''}"><span>📅 ${t}</span><input type="date" id="${id}" value="${v}" min="2020-01-01" max="${REP.today()}" aria-label="${t} какого дня"></label>`).join('')}${own ? '<button class="btn gray sm" id="rPer" type="button" title="Вернуть текущий период плана">✕ Этот период</button>' : ''}</span><select id="xgView" aria-label="Вид таблицы" title="Готовые и ваши наборы столбцов и фильтров"></select><button class="btn gray sm" id="xgCols" type="button">▦ Столбцы</button><span class="spacer"></span><button class="btn gray sm" id="xgReset" style="display:none">✕ Снять все фильтры</button><button class="btn gray sm" id="xgHelp" type="button" title="${esc(HINT)}" aria-label="Подсказка">?</button><button class="btn gray sm" type="button" id="rRem">🔔 Напоминания</button><button class="btn gray sm" type="button" id="rCsv">⬇ Excel (CSV)</button></div>
       ${own ? `<p class="an-note mut" role="status">${RX.err ? `<span class="neg">⚠ ${esc(RX.err)}.</span> Выберите другие даты.` : RX.m ? `Продано, возврат, собрано${RX.debt ? ' и долг на конец' : ''} — за <b>${RD.ru(dA, dB)}</b>. Планы и остаток клиента — за текущий период.${RX.note ? ` <span class="neg">⚠ ${esc(RX.note)}.</span>` : ''}` : `⏳ Беру из LINKO ${RD.ru(dA, dB)}…`}</p>` : ''}
       <div class="xg-wrap" id="xgW" tabindex="0"></div>
-      <div class="xg-status"><span id="xgInfo" class="mut"></span><span id="xgSum"></span></div>`, { cls: 'w12' })}
+      <div class="xg-status"><span class="mut"><span id="xgInfo"></span><span class="an-sub"> · данные на ${UI.dateRu(d.upload.taken_at)} · период ${UI.dateRu(d.upload.period_from)} — ${UI.dateRu(d.upload.period_to)}</span></span><span id="xgSum"></span></div>`, { cls: 'w12' })}
 `;
-  body.innerHTML = mode === 'plan' ? planHtml() : `<div class="grid">${gridHtml()}</div><div id="xgSp"></div>`;
+  body.innerHTML = mode === 'plan' ? planHtml() : `<div class="grid an-full">${gridHtml()}</div>`;
   if (mode === 'plan') { $('#rPrint', el).onclick = REP.print; return; }
   injectGridCss();
+  $('#rRem', el).onclick = () => (typeof REMIND !== 'undefined' ? REMIND.dialog() : toast('Обновите страницу'));
   const t0g = REP.today(), EMPTY = '(Пустые)', agentNames = [...new Set(d.clients.map(c => c.agent).concat(agents))].filter(Boolean).sort((x, y) => x.localeCompare(y));
   for (const k of Object.keys(S.f)) if (!S.f[k] || typeof S.f[k] !== 'object') delete S.f[k]; // an older saved format
   const sum0 = c => PAYPLAN.of(c.name).reduce((a, x) => a + x.s, 0);
@@ -438,7 +460,7 @@ REP.debt = async (el, mode) => {
   };
 
   // ----- table skeleton (rebuilt when columns move, hide or show) -----
-  const wrap = $('#xgW', body), stEl = $('.xg-status', body), spEl = $('#xgSp', body);
+  const wrap = $('#xgW', body);
   let tb = null, cur = [], sel = null; const MAX = 1000;
   const skel = () => {
     VC = [COLS[0], ...orderAll().filter(c => !L.hide.includes(c.k))];
@@ -459,7 +481,7 @@ REP.debt = async (el, mode) => {
     $('#xgInfo', body).textContent = `Показано ${cur.length} из ${list.length}${cur.length > MAX ? ` (на экране первые ${MAX})` : ''} · ${own && !RX.m ? '' : `долг $${f(cur.reduce((a, c) => a + debtOf(c), 0))} · `}${own && RX.m ? `за ${RD.ru(dA, dB)}: продано $${f(cur.reduce((a, c) => a + fact(c, 'sold'), 0))}, собрано $${f(cur.reduce((a, c) => a + fact(c, 'paid'), 0))} · ` : ''}остаток клиентов $${f(cur.reduce((a, c) => a + (c.pool ? Math.max(0, c.pool - c.paid) : 0), 0))} · вписано $${f(cur.reduce((a, c) => a + sum0(c), 0))}`;
     $('#xgInfo', body).title = `пул − собрано = $${f(cur.reduce((a, c) => a + (c.pool || 0) - (c.paid || 0), 0))}: разница с остатком — переплаты и оплаты вне плана`;
     $('#xgReset', body).style.display = Object.keys(S.f).length ? '' : 'none';
-    viewSel(); sel = null; paintSel(); fit();
+    viewSel(); sel = null; paintSel();
   };
 
   // ----- views select -----
@@ -509,30 +531,6 @@ REP.debt = async (el, mode) => {
       else if (b.dataset.a === 'ok') xgClose();
     };
   };
-
-  // ----- height: the table fills the screen; scrolling the page down hides the page title, the totals row stays visible -----
-  const fit = () => {
-    if (!wrap.isConnected) { removeEventListener('scroll', onFit); removeEventListener('resize', onFit); return; }
-    const nav = document.querySelector('nav.top'), navB = nav ? Math.max(0, nav.getBoundingClientRect().bottom) : 0;
-    if (innerWidth < 700) { wrap.style.height = ''; spEl.style.height = '0'; return; }
-    const r = wrap.getBoundingClientRect(), top = r.top, lim = navB + 6, sp0 = spEl.offsetHeight, docH = document.documentElement.scrollHeight;
-    // everything under the table (status line, paddings) has to fit on screen too; the spacer itself does not count
-    const below = Math.max(0, docH - sp0 - (scrollY + r.bottom));
-    const h = Math.max(260, Math.floor(innerHeight - Math.max(top, lim) - below));
-    // a spacer under the table keeps exactly enough page to scroll the title away, no more (both set together: no scroll jump)
-    const have = docH - sp0 - r.height + h - innerHeight, want = scrollY + Math.max(0, top - lim);
-    wrap.style.height = h + 'px'; spEl.style.height = Math.max(0, Math.ceil(want - have)) + 'px';
-  };
-  const onFit = () => fit(); // scroll / resize events already come once per frame
-  if (REP._fitOff) REP._fitOff();
-  addEventListener('scroll', onFit, { passive: true }); addEventListener('resize', onFit);
-  REP._fitOff = () => { removeEventListener('scroll', onFit); removeEventListener('resize', onFit); };
-  // the wheel over the table first scrolls the page title away, then the rows
-  wrap.addEventListener('wheel', e => {
-    if (e.deltaY <= 0 || Math.abs(e.deltaX) > Math.abs(e.deltaY) || innerWidth < 700) return;
-    const nav = document.querySelector('nav.top'), lim = (nav ? Math.max(0, nav.getBoundingClientRect().bottom) : 0) + 6, gap = wrap.getBoundingClientRect().top - lim;
-    if (gap > 1) { e.preventDefault(); scrollBy(0, Math.min(gap, e.deltaY)); }
-  }, { passive: false });
 
   // ----- cell selection, status bar sums, copy, arrow keys -----
   const numOf = (col, c) => (col.tot ? (col.vt ? col.vt(c) : col.v(c)) || 0 : null); // only money columns are summed
