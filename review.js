@@ -1,4 +1,5 @@
-// «На проверке» (#/review, Клиенты → На проверке; 05.12.2026, владелец): всё, что агенты рассказали ассистенту JUMAVOY о клиентах и
+// 21.12: отдельной страницы больше нет — это вкладка «Старое и фото» в «Отчётах агентов» (agentday.js), #/review ведёт туда.
+// «На проверке» (05.12.2026, владелец): всё, что агенты рассказали ассистенту JUMAVOY о клиентах и
 // конкурентах (факты из отчётов после визитов, конкуренты и их цены / акции / договоры, фото ценников и полок, досье клиента от ИИ),
 // больше не попадает в «Базу клиентов» и «Конкуренты» само. team-bot кладёт это в kb_pending; здесь владелец (РОП, админ) по каждой
 // записи: ✅ подтверждает как есть, ✏️ исправляет и подтверждает, ✕ отклоняет. Подтверждение делает функция базы kb_review —
@@ -23,19 +24,18 @@ const REV = {
     const { data, error } = await sb.from('kb_pending').select('*').eq('status', 'new').order('created_at', { ascending: false }).limit(1000);
     if (error) { if (REV.isNoSql(error)) { REV.noSql = true; REV.err = ''; } else REV.err = 'Не удалось загрузить: ' + (error.message || error); return; }
     // 19.12: what came with a visit report is approved there, all at once (agentday.js), not one record at a time
-    REV.inRep = (data || []).filter(r => r.report_id).length; REV.rows = (data || []).filter(r => !r.report_id); REV.noSql = false; REV.err = ''; REV.n = REV.rows.length; REV.nAt = Date.now();
+    REV.inRep = (data || []).filter(r => r.report_id).length; REV.rows = (data || []).filter(r => !r.report_id); REV.noSql = false; REV.err = ''; REV.nAt = Date.now(); REV.loaded = true;
     if (REV.st.done) {
       const since = new Date(Date.now() - 14 * 864e5).toISOString();
       const h = await sb.from('kb_pending').select('*').neq('status', 'new').gte('created_at', since).order('reviewed_at', { ascending: false, nullsFirst: false }).limit(300);
       REV.hist = h.data || [];
     }
   },
-  // how many wait (for the banners on «База клиентов» / «Конкуренты»), asked at most once a minute
+  // how many reports wait (for the banners on «База клиентов» / «Конкуренты»), asked at most once a minute
   async count() {
     if (REV.n != null && Date.now() - REV.nAt < 60e3) return REV.n;
     const sb = REV.sb(); if (!sb || !(typeof KB !== 'undefined' && KB.owner())) return 0;
-    const ask = () => sb.from('kb_pending').select('id', { count: 'exact', head: true }).eq('status', 'new');
-    let { count, error } = await ask().is('report_id', null); if (error) ({ count, error } = await ask()); // before the SQL of 19.12 there is no such column
+    const { count, error } = await sb.from('team_visit_reports').select('id', { count: 'exact', head: true }).eq('owner_state', 'new');
     REV.n = error ? 0 : count || 0; REV.nAt = Date.now(); return REV.n;
   },
   async banner(el) {
@@ -43,14 +43,14 @@ const REV = {
       const k = await REV.count(); if (!k || !el.isConnected || el.querySelector('.kq-ban')) return;
       const head = el.querySelector('.page-head'); if (!head) return;
       REV.css();
-      head.insertAdjacentHTML('afterend', `<a class="panel kq-ban" href="#/review">🕐 <b>${k}</b> ${UI.plural(k, 'запись ждёт', 'записи ждут', 'записей ждут')} вашей проверки — от агентов. Без подтверждения в базу не попадают →</a>`);
+      head.insertAdjacentHTML('afterend', `<a class="panel kq-ban" href="#/agentday"><b>${k}</b> ${UI.plural(k, 'отчёт агента ждёт', 'отчёта агентов ждут', 'отчётов агентов ждут')} вашего подтверждения. После него сведения появятся здесь →</a>`);
     } catch { /* the banner is a hint only */ }
   },
   // one confirm / reject; row — the corrected row, old — what it replaces (null = as the bot found it)
   async review(id, ok, row = null, old = null) {
     const { data, error } = await REV.sb().rpc('kb_review', { p_id: id, p_ok: ok, p_row: row, p_old: old });
     if (error) throw error;
-    REV.rows = REV.rows.filter(r => r.id !== id); REV.n = REV.rows.length;
+    REV.rows = REV.rows.filter(r => r.id !== id);
     // the base pages read their tables again next time
     if ((typeof RV !== 'undefined')) RV.loaded = false;
     if ((typeof KB !== 'undefined')) KB.loaded = false;
@@ -148,23 +148,25 @@ const REV = {
   },
 };
 
-window.EXT_PAGES.review = async el => {
+window.EXT_PAGES.review = () => { location.hash = '#/agentday?t=old'; }; // old links
+// el — the place inside «Отчёты агентов»; changed — the number on the tab follows
+REV.page = async (el, changed = () => {}) => {
   REV.css();
   el.innerHTML = `<div class="kq">
-    <div class="page-head"><div><h2>На проверке</h2><div class="sub" id="kqSub">Загрузка…</div></div>
+    <div class="page-head"><div class="sub" id="kqSub">Загрузка…</div>
       <div class="actions"><button class="btn gray" id="kqRe" type="button" title="Обновить">🔄</button><button class="btn" id="kqAll" type="button" hidden>✅ Подтвердить все</button></div></div>
-    <p class="mut kq-intro">Что агенты рассказали ассистенту о клиентах и конкурентах. В «Базу клиентов» и «Конкуренты» попадает только то, что вы подтвердили или исправили.</p>
+    <p class="mut kq-intro">Записи, собранные до 19 декабря, и фото от агентов. Новые визиты сюда не приходят: они в «Ждут вас». Когда вы всё разберёте, эта вкладка исчезнет, а с новым фото появится снова.</p>
     <div id="kqMsg"></div><div id="kqBar"></div><div id="kqBody"><div class="soon">Загрузка…</div></div></div>`;
   // the listeners sit on this page's own wrapper: #page itself lives on, a listener there would stay after leaving the page
   const root = $('.kq', el), body = $('#kqBody', root);
   el = root;
   const vis = () => REV.rows.filter(r => (REV.st.kind === 'all' || r.kind === REV.st.kind) && (!REV.st.agent || r.agent === REV.st.agent));
   const draw = () => {
-    const list = vis();
+    const list = vis(); changed();
     $('#kqSub', el).textContent = REV.noSql ? 'нужно один раз включить' : `${REV.rows.length} ${UI.plural(REV.rows.length, 'запись ждёт', 'записи ждут', 'записей ждут')} проверки`;
     $('#kqMsg', el).innerHTML = REV.noSql ? `<div class="panel kb-warn"><b>Нужно один раз включить проверку.</b> Supabase → SQL Editor → вставьте SQL → Run. Тот же SQL включает «Отчёт за вчера» и «План на сегодня».
         <div class="bar" style="margin-top:8px"><button class="btn" id="kqSql" type="button">📋 Скопировать SQL</button><a class="btn gray" href="https://supabase.com/dashboard/project/oxchgcfyzszemqlvdjjr/sql/new" target="_blank" rel="noopener">Открыть SQL Editor</a></div></div>`
-      : REV.err ? `<div class="panel kb-warn">${esc(REV.err)}</div>` : REV.inRep ? `<a class="panel kq-ban" href="#/agentday">Ещё <b>${REV.inRep}</b> ${UI.plural(REV.inRep, 'запись', 'записи', 'записей')} — внутри отчётов о визитах, подтверждаются вместе с отчётом →</a>` : '';
+      : REV.err ? `<div class="panel kb-warn">${esc(REV.err)}</div>` : '';
     const agents = [...new Set(REV.rows.map(r => r.agent).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ru'));
     const cnt = k => REV.rows.filter(r => (k === 'all' || r.kind === k) && (!REV.st.agent || r.agent === REV.st.agent)).length;
     $('#kqBar', el).innerHTML = REV.noSql ? '' : `<div class="kb-filt">${[['all', 'Все'], ...Object.entries(REV.KINDS).map(([k, v]) => [k, `${v[0]} ${v[1]}`])].map(([k, t]) => `<button type="button" class="kb-fb${REV.st.kind === k ? ' on' : ''}" data-k="${k}">${t} <small>${cnt(k)}</small></button>`).join('')}

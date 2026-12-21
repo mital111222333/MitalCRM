@@ -1,6 +1,8 @@
 // «Отчёты агентов» (#/agentday, Клиенты → Отчёты агентов; 19.12.2026, владелец): рабочий день агента в JUMAVOY глазами руководителя.
-//   1. «Подтвердить» — отчёты о визитах, которые агент прочитал и подтвердил: с кем говорил, договорённости, заказ, оплата и цены
-//      магазина. Одна кнопка подтверждает всё сразу (сведения, конкурентов, цены), «Вернуть» — с вашим замечанием обратно агенту.
+//   1. «Ждут вас» — отчёты о визитах, которые агент прочитал и подтвердил: с кем говорил, договорённости, заказ, оплата и цены
+//      магазина. Одна кнопка подтверждает всё сразу: сведения — в «Базу клиентов», конкуренты — в «Конкуренты». «Исправить» (21.12) —
+//      руководитель правит сам, агенту ничего не возвращается (team-bot?act=vedit); «Подтверждённые» правятся так же, вместе с базой.
+//      Голосовые агента слушаются прямо в карточке (reports.js: RPT.playVoice). «Старое и фото» — прежняя страница «На проверке».
 //   2. «Цены в магазинах» — почём клиент ПОКУПАЕТ и почём ПРОДАЁТ каждое масло, конкурентов и наше: наценка, сравнение с нами, история.
 //   3. «Дни агентов» — итог каждого дня: начал, закончил, кого посетил, подтвердил ли.
 // Пишет team-bot (jumavoy, flow.ts); решения — функции базы visit_review / shift_review. SQL: 20261219000001_agent_day.sql
@@ -9,7 +11,7 @@ window.EXT_PAGES = window.EXT_PAGES || {};
 const AD = {
   SQL: 'supabase/migrations/20261219000001_agent_day.sql',
   st: { tab: 'ok', agent: '', q: '', ours: false },
-  rows: [], prices: [], shifts: [], noSql: false, err: '',
+  rows: [], done: [], prices: [], shifts: [], noSql: false, err: '',
   sb: () => window.AUTH?.sb || null,
   isNoSql: e => /client_prices|team_shifts|owner_state|visit_review|42P01|42703|42883|PGRST20[0-9]|schema cache|does not exist/i.test(String(e?.message || '') + String(e?.code || '')),
   params() { const i = location.hash.indexOf('?'); return Object.fromEntries(new URLSearchParams(i < 0 ? '' : location.hash.slice(i + 1))); },
@@ -27,25 +29,33 @@ const AD = {
     for (let i = 0; i < max; i += 1000) { const { data, error } = await make().range(i, i + 999); if (error) throw error; out.push(...(data || [])); if ((data || []).length < 1000) break; }
     return out;
   },
-  VSEL: 'id,agent,user_id,day,client,crm_client,planned,started_at,ended_at,minutes,facts,data,transcript,agent_ok_at,owner_state,owner_note',
+  VSEL: 'id,agent,user_id,day,client,crm_client,planned,started_at,ended_at,minutes,facts,data,transcript,agent_ok_at,owner_state,owner_note,voices',
+  DONE_DAYS: 14,
   async pull() {
     const sb = AD.sb(); if (!sb) { AD.err = 'Войдите в CRM своим логином'; return; }
     AD.err = ''; AD.noSql = false;
     try {
-      const [wait, shifts, prices] = await Promise.all([
+      const [wait, done, shifts, prices] = await Promise.all([
         AD.all(() => sb.from('team_visit_reports').select(AD.VSEL).eq('owner_state', 'new').order('agent_ok_at', { ascending: false }).order('id')),
+        AD.all(() => sb.from('team_visit_reports').select(AD.VSEL).eq('owner_state', 'ok').gte('day', AD.ago(AD.DONE_DAYS)).order('owner_at', { ascending: false }).order('id')),
         AD.all(() => sb.from('team_shifts').select('*').gte('day', AD.ago(30)).order('day', { ascending: false }).order('id')),
         AD.all(() => sb.from('client_prices').select('*').neq('status', 'no').order('day', { ascending: false }).order('id', { ascending: false }))]);
-      AD.rows = wait; AD.shifts = shifts; AD.prices = prices;
+      AD.rows = wait; AD.done = done; AD.shifts = shifts; AD.prices = prices;
     } catch (e) { if (AD.isNoSql(e)) AD.noSql = true; else AD.err = 'Не удалось загрузить: ' + (e.message || e); }
   },
   async decide(id, ok, note = '') {
     const { data, error } = await AD.sb().rpc('visit_review', { p_id: id, p_ok: ok, p_note: note }); if (error) throw error;
-    AD.rows = AD.rows.filter(r => r.id !== id);
+    const was = AD.rows.find(r => r.id === id); AD.rows = AD.rows.filter(r => r.id !== id); if (ok && was) AD.done.unshift({ ...was, owner_state: 'ok' });
     if (ok) AD.prices.forEach(p => { if (p.report_id === id) p.status = 'ok'; }); else AD.prices = AD.prices.filter(p => p.report_id !== id || p.status !== 'new');
-    // the base pages and the counter of «На проверке» read their tables again
-    if (typeof RV !== 'undefined') RV.loaded = false; if (typeof KB !== 'undefined') KB.loaded = false; if (typeof REV !== 'undefined') REV.n = null;
-    return data;
+    AD.stale(); return data;
+  },
+  // the base pages and the counters read their tables again
+  stale() { if (typeof RV !== 'undefined') RV.loaded = false; if (typeof KB !== 'undefined') KB.loaded = false; if (typeof REV !== 'undefined') REV.n = null; },
+  // the owner's own correction: the bot function rebuilds everything the report brings into the base
+  async save(id, data, dossier) {
+    const sb = AD.sb(), { data: { session } } = await sb.auth.getSession(); if (!session) throw new Error('Войдите в CRM');
+    const r = await fetch(`${sb.supabaseUrl || 'https://oxchgcfyzszemqlvdjjr.supabase.co'}/functions/v1/team-bot?act=vedit`, { method: 'POST', headers: { Authorization: 'Bearer ' + session.access_token, 'Content-Type': 'application/json' }, body: JSON.stringify({ id, data, ...(dossier == null ? {} : { dossier }) }) });
+    const j = await r.json().catch(() => ({})); AD.stale(); if (!r.ok || !j.ok) throw new Error(j.error || 'сервер не ответил'); return j;
   },
   // the current price of every oil of every shop: the newest day wins; a price not told that day stays from before; «was» — the last change
   current(rows) {
@@ -90,10 +100,67 @@ const AD = {
   },
   card(r) {
     const pr = AD.prices.filter(p => p.report_id === r.id), miss = +r.data?.miss || 0;
-    return `<article class="panel ad-c" data-id="${r.id}" id="adv${r.id}"><div class="ad-h"><div><h4>${esc(r.crm_client || r.client)}</h4><span class="mut">${esc(r.agent)} · ${UI.dateRu(r.day)}, ${AD.hm(r.started_at)}${r.ended_at ? '–' + AD.hm(r.ended_at) : ''}${r.minutes ? `, ${r.minutes} мин` : ''}${r.facts?.debt > 0.5 ? ` · долг ${AD.money(r.facts.debt, 'USD')}` : ''}${r.planned === false ? ' · вне маршрута' : ''}</span></div></div>
+    const ok = r.owner_state === 'ok', fixed = r.data?.owner_edit;
+    return `<article class="panel ad-c" data-id="${r.id}" id="adv${r.id}"><div class="ad-h"><div><h4>${esc(r.crm_client || r.client)}</h4><span class="mut">${esc(r.agent)} · ${UI.dateRu(r.day)}, ${AD.hm(r.started_at)}${r.ended_at ? '–' + AD.hm(r.ended_at) : ''}${r.minutes ? `, ${r.minutes} мин` : ''}${r.facts?.debt > 0.5 ? ` · долг ${AD.money(r.facts.debt, 'USD')}` : ''}${r.planned === false ? ' · вне маршрута' : ''}</span></div>${ok || fixed ? `<span class="ad-tag">${[ok && 'в базе', fixed && 'исправлено вами'].filter(Boolean).join(' · ')}</span>` : ''}</div>
+      ${AD.voices(r)}
       ${pr.length ? AD.pricesHtml(pr.map(p => ({ ...p, status: '' }))) : '<p class="mut">Цен в этом отчёте нет.</p>'}${miss ? `<p class="mut">Не узнал цен: ${miss}.</p>` : ''}${AD.words(r)}
-      ${r.transcript ? `<details><summary>Слова агента</summary><pre class="ad-pre">${esc(r.transcript)}</pre></details>` : ''}
-      <div class="ad-a"><button class="btn" type="button" data-ok="${r.id}">Подтвердить</button><button class="btn gray" type="button" data-back="${r.id}">Вернуть агенту</button></div></article>`;
+      <div class="ad-a">${ok ? '' : `<button class="btn" type="button" data-ok="${r.id}">Подтвердить</button>`}<button class="btn gray" type="button" data-ed="${r.id}">Исправить</button></div></article>`;
+  },
+  // the agent's own voices; the text only for a report without a single voice (typed, or older than 04.12)
+  voices(r) {
+    const l = Array.isArray(r.voices) ? r.voices : [], sec = x => { const k = Math.max(0, Math.round(+x || 0)); return Math.floor(k / 60) + ':' + String(k % 60).padStart(2, '0'); };
+    if (!l.length) return r.transcript ? `<details><summary>Слова агента (текстом, голосовых нет)</summary><pre class="ad-pre">${esc(r.transcript)}</pre></details>` : '';
+    return `<div class="ad-vo"><span class="mut">Голосовые агента</span>${l.map((x, i) => `<button type="button" class="rp-play" data-rpv="vr:${r.id}:${i}" aria-label="Прослушать голосовое ${i + 1}, ${esc(x.t || '')}">▶ <span>${esc(x.t || i + 1)}</span><small>${sec(x.sec)}</small></button>`).join('')}</div>`;
+  },
+  // ── «Исправить»: every field of the report; only what was changed is sent ──
+  async form(r, after) {
+    const d = r.data || {}, o = d.order || {}, p = d.payment || {}, ok = r.owner_state === 'ok', v0 = x => esc(x ?? '');
+    let dos = null;
+    if (!ok) { const { data } = await AD.sb().from('kb_pending').select('id,row').eq('report_id', r.id).eq('kind', 'dossier').eq('status', 'new').limit(1); dos = data?.[0]?.row?.notes ?? null; }
+    const cur = (f, c) => `<select data-p="${f}" aria-label="Валюта"><option value="USD">$</option><option value="UZS" ${c === 'UZS' ? 'selected' : ''}>сум</option></select>`;
+    const numb = (f, v, l) => `<input data-p="${f}" type="number" step="0.01" min="0" inputmode="decimal" value="${v0(v)}" aria-label="${l}" placeholder="—">`;
+    const prow = (x = {}) => `<div class="ad-pr" data-key="${v0(x.key)}"><label>Марка<input data-p="brand" list="adBr" value="${v0(x.brand)}"></label><label>Масло, класс<input data-p="product" list="adPd" value="${v0(x.product)}" placeholder="10W-40 CI-4"></label><label>Фасовка<input data-p="pack" value="${v0(x.pack)}" placeholder="4L"></label>
+      <label>Закупка<span>${numb('buy', x.buy, 'Закупка')}${cur('currency', x.currency)}</span></label><label>Продажа<span>${numb('sell', x.sell, 'Продажа')}${cur('sell_currency', x.sell_currency)}</span></label><label>Цена за<select data-p="per"><option value="pack">упаковку</option><option value="l" ${x.per === 'l' ? 'selected' : ''}>литр</option></select></label>
+      <label>Чьё<select data-p="ours"><option value="">конкурент</option><option value="1" ${x.ours ? 'selected' : ''}>наше</option></select></label><button class="btn gray" type="button" data-prdel>Убрать</button></div>`;
+    const area = (f, t, v, rows = 2) => `<label class="w">${t}<textarea data-f="${f}" rows="${rows}">${v0(v)}</textarea></label>`, inp = (f, t, v, x = '') => `<label>${t}<input data-f="${f}" value="${v0(v)}" ${x}></label>`;
+    const cu = (f, c) => `<label>Валюта<select data-f="${f}"><option value="USD">$</option><option value="UZS" ${c === 'UZS' ? 'selected' : ''}>сум</option></select></label>`, N = 'type="number" step="0.01" min="0" inputmode="decimal"';
+    const uniq = f => [...new Set(AD.prices.map(x => x[f]).filter(Boolean))].sort().map(x => `<option value="${esc(x)}">`).join('');
+    const m = modal(`<h3>Исправить отчёт</h3><p class="mut">${esc(r.crm_client || r.client)} · ${esc(r.agent)}, ${UI.dateRu(r.day)}. Марку или класс масла достаточно исправить в таблице цен: в тексте отчёта они поменяются сами.</p>${AD.voices(r)}
+      <datalist id="adBr">${['Mitanol', 'Golden Booster', 'Liman', 'DELPIN', 'MATTEX', 'ECO FILTER'].map(x => `<option value="${x}">`).join('')}${uniq('brand')}</datalist><datalist id="adPd"><option value="10W-40 CI-4"><option value="10W-40 SL">${uniq('product')}</datalist>
+      <h4>Цены в магазине</h4><div id="adPrs">${(d.prices || []).map(prow).join('')}</div><button class="btn gray" type="button" id="adPrAdd">Добавить масло</button>
+      <h4>Отчёт</h4><div class="form ad-form">${inp('contact', 'С кем', d.contact)}${inp('stock', 'Остаток нашего', d.stock)}${area('talk', 'Разговор', d.talk, 4)}${area('offered', 'Предложил', d.offered)}${area('answer', 'Ответ клиента', d.answer, 3)}${area('terms', 'Условия', d.terms)}
+        <label>Заказ<select data-f="order.made"><option value="">не сказал</option><option value="1" ${o.made === true ? 'selected' : ''}>есть</option><option value="0" ${o.made === false ? 'selected' : ''}>нет</option></select></label>${inp('order.what', 'Что заказал', o.what)}${inp('order.sum', 'Сумма заказа', o.sum, N)}${cu('order.currency', o.currency)}${area('order.why_not', 'Почему нет заказа', o.why_not)}
+        ${inp('payment.paid', 'Заплатил', p.paid, N)}${cu('payment.currency', p.currency)}${inp('payment.promise_amount', 'Обещал заплатить', p.promise_amount, N)}${inp('payment.promise_date', 'Обещал до', p.promise_date, 'type="date"')}
+        ${area('problems', 'Проблемы (каждая с новой строки)', (d.problems || []).join('\n'))}${area('requests', 'Просьбы (каждая с новой строки)', (d.requests || []).join('\n'))}${inp('next', 'Дальше', d.next)}${inp('next_date', 'Когда', d.next_date, 'type="date"')}${dos != null ? area('dossier', 'Досье клиента: так оно запишется в «Базу клиентов»', dos, 7) : ''}</div>
+      <p class="neg" id="adErr" role="alert"></p><div class="bar ad-save"><button class="btn gray" id="adX" type="button">Отмена</button><span class="spacer"></span>${ok ? '<button class="btn" data-sv="1" type="button">Сохранить и исправить в базе</button>' : '<button class="btn gray" data-sv="0" type="button">Сохранить</button><button class="btn" data-sv="1" type="button">Сохранить и подтвердить</button>'}</div>`);
+    m.el.classList.add('ad-modal'); m.el.parentNode.onclick = null; // a stray click beside the window must not lose the corrections
+    const read = () => {
+      const f = {}; m.el.querySelectorAll('[data-f]').forEach(e => { f[e.dataset.f] = e.value.trim(); });
+      f.prices = [...m.el.querySelectorAll('.ad-pr')].map(l => { const x = { key: l.dataset.key }; l.querySelectorAll('[data-p]').forEach(e => { x[e.dataset.p] = e.value.trim(); }); return x; }).filter(x => x.brand || x.product);
+      return f;
+    };
+    const start = read(), old = new Map((d.prices || []).map(x => [x.key, x]));
+    $('#adX', m.el).onclick = () => { if (JSON.stringify(read()) === JSON.stringify(start) || confirm('Закрыть без сохранения? Исправления пропадут.')) m.close(); };
+    $('#adPrAdd', m.el).onclick = () => { $('#adPrs', m.el).insertAdjacentHTML('beforeend', prow()); $('#adPrs', m.el).lastElementChild.querySelector('input').focus(); };
+    m.el.addEventListener('click', async e => {
+      if (e.target.closest('[data-prdel]')) { e.target.closest('.ad-pr').remove(); return; }
+      const b = e.target.closest('[data-sv]'); if (!b) return;
+      const now = read(), out = {}; let dossier = null;
+      for (const [k, v] of Object.entries(now)) {
+        if (JSON.stringify(v) === JSON.stringify(start[k])) continue;
+        if (k === 'dossier') dossier = v; else if (k === 'order.made') out[k] = v === '1' ? true : v === '0' ? false : null;
+        else if (k === 'problems' || k === 'requests') out[k] = v.split('\n').map(x => x.trim()).filter(Boolean);
+        else if (k === 'prices') out[k] = v.map(x => ({ ...(old.get(x.key) || {}), ...x, ours: x.ours === '1', buy: x.buy === '' ? null : +x.buy, sell: x.sell === '' ? null : +x.sell }));
+        else out[k] = v;
+      }
+      const bs = m.el.querySelectorAll('.ad-save button'), go = b.dataset.sv === '1'; bs.forEach(x => { x.disabled = true; }); $('#adErr', m.el).textContent = '';
+      let saved = false;
+      try {
+        if (Object.keys(out).length || dossier != null) { await AD.save(r.id, out, dossier); saved = true; }
+        if (go && !ok) await AD.decide(r.id, true);
+        m.close(); toast(ok ? (saved ? 'Исправлено — в базе тоже' : 'Изменений нет') : go ? 'Подтверждено — сведения и цены в базе' : saved ? 'Исправлено, отчёт ждёт подтверждения' : 'Изменений нет'); await after();
+      } catch (x) { bs.forEach(y => { y.disabled = false; }); $('#adErr', m.el).textContent = `${saved ? 'Исправления сохранены, но подтвердить не удалось' : 'Не сохранено'}: ${x.message || x}`; }
+    });
   },
   DAY: { active: 'идёт', review: 'агент ещё не подтвердил', auto: 'закрыт без подтверждения агента', done: 'агент подтвердил' },
   VIS: { absent: 'клиента не было', missed: 'без отчёта', linko: 'без отчёта (есть в LINKO)', open: 'агент не подтвердил', review: 'агент не подтвердил' },
@@ -117,24 +184,28 @@ window.AD = AD;
 
 window.EXT_PAGES.agentday = async el => {
   AD.css();
-  const P = AD.params(); if (P.d) AD.st.tab = 'days'; else if (P.v) { AD.st.tab = 'ok'; AD.st.agent = ''; }
+  const P = AD.params(); if (P.d) AD.st.tab = 'days'; else if (P.t === 'old') AD.st.tab = 'old'; else if (P.v) { AD.st.tab = 'ok'; AD.st.agent = ''; }
   el.innerHTML = `<div class="kb ad"><div class="page-head"><div><h2>Отчёты агентов</h2><div class="sub" id="adSub">Загрузка…</div></div><div class="actions"><button class="btn gray" id="adXl" type="button">⬇ Excel</button><button class="btn gray" id="adRe" type="button">Обновить</button></div></div>
     <div id="adMsg"></div><div id="adBar"></div><div id="adBody"><div class="soon">Загрузка…</div></div></div>`;
   const root = $('.ad', el), body = $('#adBody', root), S = AD.st;
   const mine = l => l.filter(r => !S.agent || r.agent === S.agent);
   const found = () => { const w = AD.norm(S.q).split(/\s+/).filter(Boolean); return AD.current(mine(AD.prices)).filter(p => p.ours === S.ours && w.every(x => AD.norm([AD.name(p), p.client, p.supplier, p.region, p.terms].join(' ')).includes(x))); };
   const draw = () => {
+    const rest = typeof REV !== 'undefined' ? REV.rows.length : 0; if (S.tab === 'old' && !rest && REV.loaded) S.tab = 'ok';
     const newDays = AD.shifts.filter(s => s.owner_state === 'new').length;
     $('#adSub', root).textContent = AD.noSql ? 'нужно один раз включить' : AD.err ? '' : `${AD.rows.length} ${UI.plural(AD.rows.length, 'отчёт ждёт', 'отчёта ждут', 'отчётов ждут')} вашего подтверждения`;
     $('#adMsg', root).innerHTML = AD.noSql ? `<div class="panel kb-warn"><b>Нужно один раз включить.</b> Supabase → SQL Editor → вставьте SQL → Run.<div class="bar" style="margin-top:8px"><button class="btn" id="adSql" type="button">Скопировать SQL</button><a class="btn gray" href="https://supabase.com/dashboard/project/oxchgcfyzszemqlvdjjr/sql/new" target="_blank" rel="noopener">Открыть SQL Editor</a></div></div>` : AD.err ? `<div class="panel kb-warn">${esc(AD.err)}</div>` : '';
     if (AD.noSql || AD.err) { $('#adBar', root).innerHTML = ''; body.innerHTML = ''; return; }
-    const agents = [...new Set([...AD.rows, ...AD.shifts, ...AD.prices].map(r => r.agent).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ru'));
-    $('#adBar', root).innerHTML = `<div class="kb-filt">${[['ok', 'Подтвердить', AD.rows.length], ['prices', 'Цены в магазинах', AD.prices.length ? AD.current(AD.prices).length : 0], ['days', 'Дни агентов', newDays]].map(([k, t, n]) => `<button type="button" class="kb-fb${S.tab === k ? ' on' : ''}" data-tab="${k}" aria-pressed="${S.tab === k}">${t} <small>${n}</small></button>`).join('')}
-      ${agents.length > 1 ? `<select id="adAg" class="rv-reg" aria-label="Агент"><option value="">Все агенты</option>${agents.map(a => `<option ${S.agent === a ? 'selected' : ''}>${esc(a)}</option>`).join('')}</select>` : ''}</div>`;
+    const agents = [...new Set([...AD.rows, ...AD.done, ...AD.shifts, ...AD.prices].map(r => r.agent).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ru'));
+    $('#adBar', root).innerHTML = `<div class="kb-filt">${[['ok', 'Ждут вас', AD.rows.length], ['done', 'Подтверждённые', AD.done.length], ['prices', 'Цены в магазинах', AD.prices.length ? AD.current(AD.prices).length : 0], ['days', 'Дни агентов', newDays], ...(rest ? [['old', 'Старое и фото', rest]] : [])].map(([k, t, n]) => `<button type="button" class="kb-fb${S.tab === k ? ' on' : ''}" data-tab="${k}" aria-pressed="${S.tab === k}">${t} <small>${n}</small></button>`).join('')}
+      ${agents.length > 1 && S.tab !== 'old' ? `<select id="adAg" class="rv-reg" aria-label="Агент"><option value="">Все агенты</option>${agents.map(a => `<option ${S.agent === a ? 'selected' : ''}>${esc(a)}</option>`).join('')}</select>` : ''}</div>`;
     $('#adXl', root).hidden = S.tab !== 'prices';
     if (S.tab === 'ok') {
       const l = mine(AD.rows);
       body.innerHTML = (l.length > 1 ? `<div class="bar" style="margin-bottom:12px"><button class="btn gray" id="adAll" type="button">Подтвердить все (${l.length})</button></div>` : '') + (l.map(AD.card).join('') || UI.empty('Всё подтверждено', 'Новый отчёт появится здесь, когда агент прочитает его в JUMAVOY и нажмёт «Tasdiqlayman».'));
+    } else if (S.tab === 'done') {
+      body.innerHTML = mine(AD.done).map(AD.card).join('') || UI.empty('Пока пусто', `Здесь отчёты, которые вы подтвердили за ${AD.DONE_DAYS} дней. Их можно исправить: база клиентов и конкуренты исправятся тоже.`);
+    } else if (S.tab === 'old') { body.innerHTML = '<div id="adOld"></div>'; REV.page($('#adOld', body), () => { const b = $('[data-tab="old"] small', root); if (b) b.textContent = REV.rows.length; });
     } else if (S.tab === 'prices') {
       body.innerHTML = `<div class="ad-f"><div class="kb-filt" style="margin:0"><button type="button" class="kb-fb${!S.ours ? ' on' : ''}" data-ours="0">Конкуренты</button><button type="button" class="kb-fb${S.ours ? ' on' : ''}" data-ours="1">Наши масла</button></div><input id="adQ" type="search" placeholder="Масло, магазин, поставщик" aria-label="Поиск по ценам" value="${esc(S.q)}"></div><div id="adP"></div>`;
       drawPrices();
@@ -146,21 +217,16 @@ window.EXT_PAGES.agentday = async el => {
     $('#adP', root).innerHTML = [...by.values()].sort((a, b) => b.length - a.length || AD.name(a[0]).localeCompare(AD.name(b[0]))).map(l => `<section class="panel ad-c"><div class="ad-h"><h4>${esc(AD.name(l[0]))}</h4><span class="mut">${l.length} ${UI.plural(l.length, 'магазин', 'магазина', 'магазинов')} · закупка ${span(l, 'buy', 'currency')} · продажа ${span(l, 'sell', 'sell_currency')}${l[0].per === 'l' ? ' за литр' : ''}</span></div>${AD.table(l, true)}</section>`).join('')
       || UI.empty(S.q ? 'Ничего не найдено' : 'Цен пока нет', S.q ? 'Измените поиск.' : 'Агент называет их голосом после визита — здесь они собираются по магазинам.');
   };
-  const reload = async () => { await AD.pull(); if (root.isConnected) draw(); };
+  const reload = async () => { await Promise.all([AD.pull(), typeof REV !== 'undefined' ? REV.pull().catch(() => {}) : null]); if (root.isConnected) draw(); };
   const act = async (b, fn) => { b.disabled = true; try { await fn(); draw(); } catch (e) { b.disabled = false; toast('Не удалось: ' + (e.message || e)); } };
   root.addEventListener('click', async ev => {
     const t = ev.target.closest('button'); if (!t) return;
     if (t.dataset.tab) { S.tab = t.dataset.tab; draw(); return; }
     if (t.dataset.ours) { S.ours = t.dataset.ours === '1'; draw(); return; }
+    if (t.closest('#adOld')) return; // that part has its own buttons (review.js)
     if (t.dataset.ok) return act(t, async () => { const r = await AD.decide(+t.dataset.ok, true); toast(r?.already ? (r.status === 'ok' ? 'Уже подтверждён' : 'Отчёт уже у агента') : 'Подтверждено — сведения и цены в базе'); });
     if (t.dataset.day) return act(t, async () => { const { error } = await AD.sb().rpc('shift_review', { p_id: +t.dataset.day }); if (error) throw error; const s = AD.shifts.find(x => x.id === +t.dataset.day); if (s) s.owner_state = 'ok'; toast('День принят'); });
-    if (t.dataset.back) {
-      const r = AD.rows.find(x => x.id === +t.dataset.back); if (!r) return;
-      const m = modal(`<h3>Вернуть агенту</h3><p class="mut">${esc(r.crm_client || r.client)}, ${esc(r.agent)}. Агент получит ваши слова в JUMAVOY, исправит и подтвердит заново.</p><textarea id="adN" rows="4" style="width:100%" placeholder="Что исправить" aria-label="Что исправить"></textarea><div class="bar" style="margin-top:12px"><span class="spacer"></span><button class="btn gray" id="adX" type="button">Отмена</button><button class="btn" id="adGo" type="button">Вернуть</button></div>`);
-      $('#adX', m.el).onclick = m.close; $('#adN', m.el).focus();
-      $('#adGo', m.el).onclick = async e => { e.target.disabled = true; try { await AD.decide(r.id, false, $('#adN', m.el).value.trim()); m.close(); toast('Отчёт вернулся агенту'); draw(); } catch (x) { e.target.disabled = false; toast('Не удалось: ' + (x.message || x)); } };
-      return;
-    }
+    if (t.dataset.ed && !t.closest('#adOld')) { const r = [...AD.rows, ...AD.done].find(x => x.id === +t.dataset.ed); if (!r) return; t.disabled = true; try { await AD.form(r, reload); } catch (e) { toast('Не удалось: ' + (e.message || e)); } t.disabled = false; return; }
     if (t.id === 'adAll') {
       const l = mine(AD.rows); if (!confirm(`Подтвердить все ${l.length} ${UI.plural(l.length, 'отчёт', 'отчёта', 'отчётов')} и записать в базу?`)) return;
       t.disabled = true; let good = 0; for (const r of l) { try { await AD.decide(r.id, true); good++; } catch { /* counted below */ } }
@@ -178,10 +244,21 @@ window.EXT_PAGES.agentday = async el => {
   if (to) to.scrollIntoView({ block: 'start' }); else if (P.v && root.isConnected && !AD.err && !AD.noSql) toast('Этот отчёт уже обработан');
 };
 
+// several voices of one report play one after another (media events do not bubble — hence the capture)
+if (!window.__adNext) { window.__adNext = 1; document.addEventListener('ended', e => { const a = e.target; if (!a.matches?.('.ad-vo audio')) return; let n = a.nextElementSibling; while (n && !n.matches('[data-rpv]')) n = n.nextElementSibling; if (n) n.click(); }, true); }
+
 AD.css = () => {
   if (document.getElementById('adCss')) return;
   const s = document.createElement('style'); s.id = 'adCss';
   s.textContent = `
+.ad-vo{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 10px}.ad-vo>.mut{font-size:13px;margin-right:4px}.ad-vo audio{height:40px;max-width:100%}
+.ad-vo .rp-play{display:inline-flex;align-items:center;gap:6px;min-height:40px;padding:6px 14px;border-radius:999px;border:1px solid var(--line);background:var(--card-2);color:var(--text);font:inherit;font-size:13px;font-weight:600;cursor:pointer}.ad-vo .rp-play small{font-weight:500;color:var(--text-2)}
+.ad-vo .rp-play:hover{border-color:var(--brand)}.ad-vo .rp-play:focus-visible{outline:2px solid var(--brand);outline-offset:2px}.ad-vo .rp-play.busy{opacity:.6;cursor:progress}.ad-vo .rp-play.err{border-color:var(--st-crit-text)}
+.ad-tag{margin-left:auto;font-size:12px;font-weight:600;color:var(--st-good-text);background:var(--st-good-bg);border-radius:999px;padding:3px 10px}
+.modal.ad-modal{width:min(960px,96vw);max-width:96vw}.ad-modal h4{margin:18px 0 8px;font-size:15px}.ad-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px 12px}.ad-form .w{grid-column:1/-1}.ad-modal textarea,.ad-modal input,.ad-modal select{width:100%;min-width:0;box-sizing:border-box;font-size:14px}.ad-modal textarea{resize:vertical;line-height:1.45}
+.ad-pr{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px 10px;align-items:end;padding:10px;border:1px solid var(--line);border-radius:12px;margin-bottom:8px}.ad-pr label{display:grid;gap:4px;font-size:12px;color:var(--text-2);font-weight:600}.ad-pr label>span{display:grid;grid-template-columns:minmax(0,1fr) 68px;gap:4px}
+.modal.ad-modal{padding-bottom:0}.ad-save{position:sticky;bottom:0;z-index:2;margin-top:14px;padding:12px 0 calc(16px + env(safe-area-inset-bottom));background:var(--card)}
+@media (max-width:640px){.ad-pr{grid-template-columns:1fr 1fr}}
 .ad-c{margin-bottom:12px;scroll-margin-top:70px}.ad-h{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;margin-bottom:8px}.ad-h h4{margin:0;font-size:16px}
 .ad h5,.ad-tw+h5,#kbPr h5{margin:10px 0 4px;font-size:13px;color:var(--text-2)}
 .ad-tw{overflow-x:auto}.ad-t{width:100%;border-collapse:collapse;font-size:13.5px;min-width:680px}.ad-t th{text-align:left;font-weight:600;font-size:12px;color:var(--text-2);padding:5px 8px 5px 0}.ad-t td{padding:7px 8px 7px 0;border-top:1px solid var(--line);vertical-align:top}
