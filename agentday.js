@@ -2,6 +2,7 @@
 //   1. «Ждут вас» — отчёты о визитах, которые агент прочитал и подтвердил: с кем говорил, договорённости, заказ, оплата и цены
 //      магазина. Одна кнопка подтверждает всё сразу: сведения — в «Базу клиентов», конкуренты — в «Конкуренты». «Исправить» (21.12) —
 //      руководитель правит сам, агенту ничего не возвращается (team-bot?act=vedit); «Подтверждённые» правятся так же, вместе с базой.
+//      Подозрительное видно сразу («Проверьте», adcheck.js), «подтвердить все» такие отчёты пропускает.
 //      Голосовые агента слушаются прямо в карточке (reports.js: RPT.playVoice). «Старое и фото» — прежняя страница «На проверке».
 //   2. «Цены в магазинах» — почём клиент ПОКУПАЕТ и почём ПРОДАЁТ каждое масло, конкурентов и наше: наценка, сравнение с нами, история.
 //   3. «Дни агентов» — итог каждого дня: начал, закончил, кого посетил, подтвердил ли.
@@ -119,11 +120,17 @@ const AD = {
       ${f('Акции конкурентов', (d.others || []).map(c => esc([c.competitor, c.product, c.note].filter(Boolean).join(' — '))).join('<br>'))}${f('Остаток нашего', esc(d.stock))}${f('Проблемы и просьбы', esc([...(d.problems || []), ...(d.requests || [])].join('; ')))}
       ${f('Дальше', d.next ? esc(d.next) + (d.next_date ? `, ${UI.dm(d.next_date)}` : '') : '')}</dl>`;
   },
+  warns: r => (typeof ADC === 'undefined' ? [] : ADC.check(r, AD.prices)),
+  // form: a named rival can be put into the table with one click
+  warnHtml(r, form = false) {
+    const l = AD.warns(r); if (!l.length) return '';
+    return `<div class="ad-w8" role="note"><b>Проверьте перед подтверждением</b><ul>${l.map(w => `<li>${esc(w.text)}${form && w.brand ? ` <button class="btn gray" type="button" data-wadd="${esc(w.brand)}">Добавить ${esc(w.brand)} в таблицу</button>` : ''}</li>`).join('')}</ul></div>`.replace('Проверьте перед подтверждением', r.owner_state === 'ok' ? 'Проверьте: отчёт уже в базе' : 'Проверьте перед подтверждением');
+  },
   card(r) {
     const pr = AD.prices.filter(p => p.report_id === r.id), miss = +r.data?.miss || 0;
     const ok = r.owner_state === 'ok', fixed = r.data?.owner_edit;
     return `<article class="panel ad-c" data-id="${r.id}" id="adv${r.id}"><div class="ad-h"><div><h4>${esc(r.crm_client || r.client)}</h4><span class="mut">${esc(r.agent)} · ${UI.dateRu(r.day)}, ${AD.hm(r.started_at)}${r.ended_at ? '–' + AD.hm(r.ended_at) : ''}${r.minutes ? `, ${r.minutes} мин` : ''}${r.facts?.debt > 0.5 ? ` · долг ${AD.money(r.facts.debt, 'USD')}` : ''}${r.planned === false ? ' · вне маршрута' : ''}</span></div>${ok || fixed ? `<span class="ad-tag">${[ok && 'в базе', fixed && 'исправлено вами'].filter(Boolean).join(' · ')}</span>` : ''}</div>
-      ${AD.voices(r)}
+      ${AD.voices(r)}${AD.warnHtml(r)}
       ${pr.length ? AD.pricesHtml(pr.map(p => ({ ...p, status: '' }))) : '<p class="mut">Цен в этом отчёте нет.</p>'}${miss ? `<p class="mut">Не узнал цен: ${miss}.</p>` : ''}${AD.words(r)}
       <div class="ad-a">${ok ? '' : `<button class="btn" type="button" data-ok="${r.id}">Подтвердить</button>`}<button class="btn gray" type="button" data-ed="${r.id}">Исправить</button></div></article>`;
   },
@@ -146,7 +153,7 @@ const AD = {
     const area = (f, t, v, rows = 2) => `<label class="w">${t}<textarea data-f="${f}" rows="${rows}">${v0(v)}</textarea></label>`, inp = (f, t, v, x = '') => `<label>${t}<input data-f="${f}" value="${v0(v)}" ${x}></label>`;
     const cu = (f, c) => `<label>Валюта<select data-f="${f}"><option value="USD">$</option><option value="UZS" ${c === 'UZS' ? 'selected' : ''}>сум</option></select></label>`, N = 'type="number" step="0.01" min="0" inputmode="decimal"';
     const uniq = f => [...new Set(AD.prices.map(x => x[f]).filter(Boolean))].sort().map(x => `<option value="${esc(x)}">`).join('');
-    const m = modal(`<h3>Исправить отчёт</h3><p class="mut">${esc(r.crm_client || r.client)} · ${esc(r.agent)}, ${UI.dateRu(r.day)}. Марку или класс масла достаточно исправить в таблице цен: в тексте отчёта они поменяются сами.</p>${AD.voices(r)}
+    const m = modal(`<h3>Исправить отчёт</h3><p class="mut">${esc(r.crm_client || r.client)} · ${esc(r.agent)}, ${UI.dateRu(r.day)}. Марку или класс масла достаточно исправить в таблице цен: в тексте отчёта они поменяются сами.</p>${AD.voices(r)}${AD.warnHtml(r, true)}
       <datalist id="adBr">${['Mitanol', 'Golden Booster', 'Liman', 'DELPIN', 'MATTEX', 'ECO FILTER'].map(x => `<option value="${x}">`).join('')}${uniq('brand')}</datalist><datalist id="adPd"><option value="10W-40 CI-4"><option value="10W-40 SL">${uniq('product')}</datalist>
       <h4>Цены в магазине</h4><div id="adPrs">${(d.prices || []).map(prow).join('')}</div><button class="btn gray" type="button" id="adPrAdd">Добавить масло</button>
       <h4>Отчёт</h4><div class="form ad-form">${inp('contact', 'С кем', d.contact)}${inp('stock', 'Остаток нашего', d.stock)}${area('talk', 'Разговор', d.talk, 4)}${area('offered', 'Предложил', d.offered)}${area('answer', 'Ответ клиента', d.answer, 3)}${area('terms', 'Условия', d.terms)}
@@ -165,6 +172,7 @@ const AD = {
     $('#adPrAdd', m.el).onclick = () => { $('#adPrs', m.el).insertAdjacentHTML('beforeend', prow()); $('#adPrs', m.el).lastElementChild.querySelector('input').focus(); };
     m.el.addEventListener('click', async e => {
       if (e.target.closest('[data-prdel]')) { e.target.closest('.ad-pr').remove(); return; }
+      const wa = e.target.closest('[data-wadd]'); if (wa) { $('#adPrs', m.el).insertAdjacentHTML('beforeend', prow({ brand: wa.dataset.wadd })); wa.remove(); const n = $('#adPrs', m.el).lastElementChild; n.scrollIntoView({ block: 'center' }); n.querySelector('[data-p="buy"]').focus({ preventScroll: true }); return; }
       const b = e.target.closest('[data-sv]'); if (!b) return;
       const now = read(), out = {}; let dossier = null;
       for (const [k, v] of Object.entries(now)) {
@@ -222,8 +230,8 @@ window.EXT_PAGES.agentday = async el => {
       ${agents.length > 1 && S.tab !== 'old' ? `<select id="adAg" class="rv-reg" aria-label="Агент"><option value="">Все агенты</option>${agents.map(a => `<option ${S.agent === a ? 'selected' : ''}>${esc(a)}</option>`).join('')}</select>` : ''}</div>`;
     $('#adXl', root).hidden = S.tab !== 'prices';
     if (S.tab === 'ok') {
-      const l = mine(AD.rows);
-      body.innerHTML = (l.length > 1 ? `<div class="bar" style="margin-bottom:12px"><button class="btn gray" id="adAll" type="button">Подтвердить все (${l.length})</button></div>` : '') + (l.map(AD.card).join('') || UI.empty('Всё подтверждено', 'Новый отчёт появится здесь, когда агент прочитает его в JUMAVOY и нажмёт «Tasdiqlayman».'));
+      const l = mine(AD.rows), clean = l.filter(r => !AD.warns(r).length).length;
+      body.innerHTML = (l.length > 1 && clean ? `<div class="bar" style="margin-bottom:12px"><button class="btn gray" id="adAll" type="button">${clean < l.length ? 'Подтвердить все без замечаний' : 'Подтвердить все'} (${clean})</button></div>` : '') + (l.map(AD.card).join('') || UI.empty('Всё подтверждено', 'Новый отчёт появится здесь, когда агент прочитает его в JUMAVOY и нажмёт «Tasdiqlayman».'));
     } else if (S.tab === 'done') {
       body.innerHTML = mine(AD.done).map(AD.card).join('') || UI.empty('Пока пусто', `Здесь отчёты, которые вы подтвердили за ${AD.DONE_DAYS} дней. Их можно исправить: база клиентов и конкуренты исправятся тоже.`);
     } else if (S.tab === 'old') { body.innerHTML = '<div id="adOld"></div>'; REV.page($('#adOld', body), () => { const b = $('[data-tab="old"] small', root); if (b) b.textContent = REV.rows.length; });
@@ -249,7 +257,7 @@ window.EXT_PAGES.agentday = async el => {
     if (t.dataset.day) return act(t, async () => { const { error } = await AD.sb().rpc('shift_review', { p_id: +t.dataset.day }); if (error) throw error; const s = AD.shifts.find(x => x.id === +t.dataset.day); if (s) s.owner_state = 'ok'; toast('День принят'); });
     if (t.dataset.ed && !t.closest('#adOld')) { const r = [...AD.rows, ...AD.done].find(x => x.id === +t.dataset.ed); if (!r) return; t.disabled = true; try { await AD.form(r, reload); } catch (e) { toast('Не удалось: ' + (e.message || e)); } t.disabled = false; return; }
     if (t.id === 'adAll') {
-      const l = mine(AD.rows); if (!confirm(`Подтвердить все ${l.length} ${UI.plural(l.length, 'отчёт', 'отчёта', 'отчётов')} и записать в базу?`)) return;
+      const l = mine(AD.rows).filter(r => !AD.warns(r).length); if (!l.length || !confirm(`Подтвердить ${l.length} ${UI.plural(l.length, 'отчёт', 'отчёта', 'отчётов')} и записать в базу?`)) return;
       t.disabled = true; let good = 0; for (const r of l) { try { await AD.decide(r.id, true); good++; } catch { /* counted below */ } }
       toast(`Подтверждено: ${good}${good < l.length ? `, не удалось: ${l.length - good}` : ''}`); draw(); return;
     }
@@ -276,6 +284,7 @@ AD.css = () => {
 .ad-vo{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 10px}.ad-vo>.mut{font-size:13px;margin-right:4px}.ad-vo audio{height:40px;max-width:100%}
 .ad-vo .rp-play{display:inline-flex;align-items:center;gap:6px;min-height:40px;padding:6px 14px;border-radius:999px;border:1px solid var(--line);background:var(--card-2);color:var(--text);font:inherit;font-size:13px;font-weight:600;cursor:pointer}.ad-vo .rp-play small{font-weight:500;color:var(--text-2)}
 .ad-vo .rp-play:hover{border-color:var(--brand)}.ad-vo .rp-play:focus-visible{outline:2px solid var(--brand);outline-offset:2px}.ad-vo .rp-play.busy{opacity:.6;cursor:progress}.ad-vo .rp-play.err{border-color:var(--st-crit-text)}
+.ad-w8{border:1px solid color-mix(in srgb,var(--st-warn-text) 35%,transparent);background:var(--st-warn-bg);border-radius:12px;padding:10px 14px;margin:0 0 12px;font-size:14px;line-height:1.45}.ad-w8>b{color:var(--st-warn-text)}.ad-w8 ul{margin:6px 0 0;padding-left:18px}.ad-w8 li+li{margin-top:6px}.ad-w8 .btn{margin:4px 0 2px;padding:5px 12px;min-height:36px;font-size:13px}
 .ad-tag{margin-left:auto;font-size:12px;font-weight:600;color:var(--st-good-text);background:var(--st-good-bg);border-radius:999px;padding:3px 10px}
 .modal.ad-modal{width:min(960px,96vw);max-width:96vw}.ad-modal h4{margin:18px 0 8px;font-size:15px}.ad-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px 12px}.ad-form .w{grid-column:1/-1}.ad-modal textarea,.ad-modal input,.ad-modal select{width:100%;min-width:0;box-sizing:border-box;font-size:14px}.ad-modal textarea{resize:vertical;line-height:1.45}
 .ad-pr{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px 10px;align-items:end;padding:10px;border:1px solid var(--line);border-radius:12px;margin-bottom:8px}.ad-pr label{display:grid;gap:4px;font-size:12px;color:var(--text-2);font-weight:600}.ad-pr label>span{display:grid;grid-template-columns:minmax(0,1fr) 68px;gap:4px}
