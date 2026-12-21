@@ -1,8 +1,8 @@
 // The money part of «Пульс» (16.12.2026, the owner: «Оплаты», «Мой день» and «Пульс» are one page now).
-//   PULSE.hero    — the blue panel of the former «Мой день»: the plan period (sales and collection against the plan) + today;
-//   PULSE.board   — the former «Оплаты»: who collected and sold how much on the day opened in «Пульс», over 7 days, the plan period,
-//                   the previous one or any dates; a click on an agent lists his clients (on the route or not, when, how, the debt left);
-//   PULSE.overlay — puts the same sums into the agents' cards, the day and the table of «Пульс» (field.js).
+//   PULSE.hero    — the blue strip: the plan period (sales and collection against the plan) + today;
+//   (21.12.2026, the owner: the board «Кто сколько собрал и продал» is gone — the agents' cards show the same sums; the strip is one low row)
+//   PULSE.overlay — puts the same sums into the agents' cards, the day and the table of «Пульс» (field.js);
+//   PULSE.dayMoney — every client's money of one agent's day (in the opened day of field.js).
 // Whose money it is: the agent the CLIENT belongs to (as in LINKO's balance and in the plans), whoever typed the payment in and whether
 // the client was on today's route or not. The server (field-watch) counts by the LINKO user who made the record, so a payment typed in
 // by the supervisor and the card payments «по балансу» were missing there.
@@ -11,10 +11,8 @@
 window.EXT_PAGES = window.EXT_PAGES || {};
 
 const PULSE = {
-  st: { per: 'day', a: '', b: '', ag: '', q: '', view: '', days: false }, // per: day | week | plan | prev | own; view: '' cards only, 'cl' clients, 'tm' by time
-  PER: [['day', 'За день'], ['week', '7 дней'], ['plan', 'Этот период'], ['prev', 'Прошлый период'], ['own', 'Свои даты']],
   cache: new Map(), // 'from|to' → { busy, rows, err, at }
-  redraw: null, // field.js: called when an earlier period has come from LINKO
+  redraw: null, // field.js: called when an earlier day has come from LINKO
   t0: () => UI.localDate(Date.now()),
   add: (d, n) => UI.localDate(Date.parse(d + 'T12:00:00') + n * 864e5),
   m: v => ((+v || 0) < -0.004 ? '−' : '') + '$' + UI.fmt0(Math.abs(+v || 0)),
@@ -126,7 +124,7 @@ const PULSE = {
     return R;
   },
 
-  // ---------- the blue panel ----------
+  // ---------- the blue strip ----------
   // whose money is shown: the agents chosen above; nothing when they are not in this browser's data (another supervisor's agents)
   match(D, agent) {
     const mine = PULSE.crmAgents(), names = D.agents.filter(a => !agent || a.id === agent).map(a => a.linko && PULSE.nk(LX.agentName(a.linko))).filter(n => n && mine.has(n));
@@ -135,6 +133,7 @@ const PULSE = {
   // in a supervisor's scope: his agents and those without any GPS device (nobody else would show them)
   mine(D, agent, X, name) { const k = PULSE.nk(name); return agent ? X.names.has(k) : D.scope === 'all' || X.names.has(k) || !D.known?.has(k); },
   async hero(D, agent) {
+    if (D.range[0] < PULSE.base()) PULSE.get(D.range[0], D.range[0]); // an earlier day: its exact sums are asked from LINKO, then the page is redrawn
     const X = PULSE.match(D, agent); if (!X.show) return '';
     const Q = await MY.cached(); if (Q.empty || !Q.d) return '';
     const t0 = PULSE.t0(), one = agent || D.scope !== 'all' ? Q.d.agents.filter(a => PULSE.mine(D, agent, X, a.agent)) : Q.d.agents;
@@ -148,19 +147,27 @@ const PULSE = {
       const need = (plan, fact, now) => (left > 0 && plan > 0 ? Math.max(0, plan - fact + (inc ? now : 0)) / left : 0); // what was needed this morning
       today = { sold: s.orders, paid: s.paid, needSold: need(T.plan, T.sold, s.orders), needPaid: grace ? 0 : need(T.pool, T.paid, s.paid), grace };
     }
-    return REP.hero(d, { today, who: agent ? one.map(a => a.agent).join(', ') : '' });
+    return PULSE.strip(d, T, today, agent ? one.map(a => a.agent).join(', ') : '');
+  },
+  // one low row: the period, sales, collection; the white mark on a bar — where the team should be by the calendar
+  strip(d, T, today, who) {
+    const f = UI.fmt0, fc = d.forecast, pace = agPace(d), end = fc.period_end || d.upload.period_to;
+    const g = (title, now, plan, word, day, need, grace) => {
+      const p = plan > 0 ? now / plan : null, tone = p === null ? '' : p >= 1 ? ' ok' : pace !== null && p < pace * 0.6 ? ' lag' : pace !== null && p < pace * 0.9 ? ' mid' : '';
+      const left = plan ? (now < plan ? `осталось ${word} <b>$${f(plan - now)}</b>` : '<b>план закрыт ✓</b>') : 'план не задан';
+      const t = day == null ? '' : `сегодня <b>$${f(day)}</b>${need > 0 ? (day >= need ? ' ✓' : ` из $${f(need)}`) : grace ? ' (16–17 числа — в прошлый период)' : ''}`;
+      return `<div class="pl-g"><div class="pl-g1"><span>${title}</span><b>$${f(now)}</b>${plan ? `<small>из $${f(plan)}</small>` : ''}${p === null ? '' : `<span class="pct-tag${tone}">${Math.round(p * 100)}%</span>`}</div>
+        <div class="oilbar"><i class="${p >= 1 ? 'done' : tone === ' lag' ? 'low' : ''}" style="width:${p === null ? 0 : Math.min(p, 1) * 100}%"></i>${pace !== null && p !== null ? `<b style="left:calc(${Math.min(pace, 1) * 100}% - 1.5px)" title="По графику: ${Math.round(pace * 100)}%"></b>` : ''}</div>
+        <div class="pl-g2">${t ? `<span>${t}</span>` : ''}<span>${left}</span></div></div>`;
+    };
+    // what LINKO has today but the sums do not take in (another currency and the like) must stay visible
+    const t0 = PULSE.t0(), skip = LX.has() ? LX.model().skipped.filter(p => p.date === t0 && p.amount > 0 && !/возврат/.test(p.why)) : [];
+    return `<section class="hero pl-strip" aria-label="Итоги периода"><div class="pl-per" title="Данные на ${UI.dateRu(d.upload.taken_at)}"><b>${UI.dm(d.upload.period_from)} — ${UI.dm(end)}</b><span>${who ? esc(who) + ' · ' : ''}${fc.projectable ? `${fc.days_left} ${UI.plural(fc.days_left, 'день', 'дня', 'дней')} до конца` : `данные на ${UI.dm(d.upload.taken_at)}`}</span></div>
+      ${g('Продажи', T.sold, T.plan, 'продать', today?.sold, today?.needSold)}${g('Сбор', T.paid, T.pool, 'собрать', today?.paid, today?.needPaid, today?.grace)}</section>
+      ${skip.length ? `<p class="mut fd-note pl-skip">⚠ Сегодня не вошло в сумму: ${skip.map(p => `${LX.cl(p.client)} ${UI.fmt0(p.amount)} ${esc(p.cur)} (${esc(p.why)})`).join(' · ')}</p>` : ''}`;
   },
 
-  // ---------- the board ----------
-  range(day) {
-    const U = PULSE.st, t0 = PULSE.t0(), P = PLAN.from(t0);
-    if (U.per === 'week') return [PULSE.add(t0, -6), t0];
-    if (U.per === 'plan') return [P, t0];
-    if (U.per === 'prev') return [PLAN.from(PULSE.add(P, -1)), PULSE.add(P, -1)];
-    if (U.per === 'own' && U.a && U.b) return U.a <= U.b ? [U.a, U.b] : [U.b, U.a];
-    return [day, day];
-  },
-  label([a, b]) { const t0 = PULSE.t0(); return a !== b ? `${UI.dateRu(a)} — ${UI.dateRu(b)}` : a === t0 ? 'сегодня' : a === PULSE.add(t0, -1) ? 'вчера' : UI.dateRu(a); },
+  // ---------- the clients of a day ----------
   debts() { const u = PULSE.ups().slice().sort((a, b) => (a.taken_at < b.taken_at ? 1 : a.taken_at > b.taken_at ? -1 : b.id - a.id))[0], m = new Map(); for (const r of u?.rows || []) if (r.b1 < 0) m.set(r.client, -r.b1); return m; },
   NAME: { pay: 'оплата', ord: 'заказ', ret: 'возврат' },
   // the clients of some rows: one line per client with his payments and orders together
@@ -198,82 +205,15 @@ const PULSE = {
       : '<p class="mut">За этот день заказов и оплат нет.</p>'}`;
   },
 
-  board(D, agent) {
-    const X = PULSE.match(D, agent); if (!X.show) return '';
-    const U = PULSE.st, f = PULSE.m, per = PULSE.range(D.range[0]), multi = per[0] !== per[1], G = PULSE.get(per[0], per[1]), today = PULSE.t0();
-    const rows = G.rows.filter(r => PULSE.mine(D, agent, X, r.agent)), R = !multi && per[0] === D.range[0] && D.routes.length ? PULSE.routes(D) : null, C = PULSE.clients(rows, R);
-    const A = new Map(), of = n => A.get(n) || A.set(n, { n, pay: 0, ord: 0, ret: 0, out: 0, cl: new Set() }).get(n);
-    for (const a of D.agents) if (a.linko && X.names.has(PULSE.nk(LX.agentName(a.linko)))) of(LX.agentName(a.linko)); // an agent with nothing yet is seen too
-    for (const c of C) { const a = of(c.agent); a.pay += c.pay; a.ord += c.ord; a.ret += c.ret; a.cl.add(c.client); if (c.plan === false) a.out += c.pay + c.ord; }
-    // an earlier day without LINKO: the agents' sums the server keeps for that day (no client list)
-    if (G.none && !multi && per[0] === D.range[0]) for (const r of D.rows) if (r.day === per[0] && r.linko && r.agent_name && PULSE.mine(D, agent, X, LX.agentName(r.agent_name))) { const a = of(LX.agentName(r.agent_name)); a.pay += +r.linko.paid || 0; a.ord += +r.linko.orders || 0; a.srv = true; }
-    const L = [...A.values()].sort((a, b) => b.pay - a.pay || b.ord - a.ord), tot = k => L.reduce((s, a) => s + a[k], 0), pay = tot('pay');
-    if (U.ag && !G.busy && !A.has(U.ag)) U.ag = '';
-    const q = U.q.trim().toLowerCase(), hit = r => (!U.ag || r.agent === U.ag) && (!q || r.client.toLowerCase().includes(q)), shown = C.filter(hit), open = !!(U.ag || q || U.view);
-    PULSE.csv = { per, rows: rows.filter(hit) };
-    const nCl = k => `${k} ${UI.plural(k, 'клиент', 'клиента', 'клиентов')}`;
-    const card = (n, title, a, sub) => `<button type="button" class="dp-ag pl-ag${U.ag === n ? ' on' : ''}${a.pay || a.ord ? '' : ' zero'}" data-plag="${esc(n)}" aria-pressed="${U.ag === n}"><span class="dp-n">${esc(title)}</span>
-      <span class="pl-2"><span><small>собрано</small><b>${f(a.pay)}</b></span><span><small>заказы</small><b class="o">${f(a.ord)}</b></span></span><small>${sub}</small>${n && pay > 0 ? `<i style="width:${Math.max(0, Math.round(a.pay / pay * 100))}%"></i>` : ''}</button>`;
-    const head = `<div class="dp-bar"><div class="dp-seg" role="group" aria-label="За какие дни">${PULSE.PER.map(([v, t]) => `<button type="button" data-plper="${v}" class="${U.per === v ? 'on' : ''}" aria-pressed="${U.per === v}">${t}</button>`).join('')}</div>
-      ${U.per === 'own' ? `<span class="pl-own"><input type="date" id="plA" value="${per[0]}" max="${today}" aria-label="С даты"> — <input type="date" id="plB" value="${per[1]}" max="${today}" aria-label="По дату"></span>` : ''}
-      <input id="plQ" type="search" placeholder="🔍 Найти клиента" value="${esc(U.q)}" aria-label="Найти клиента"></div>`;
-    const foot = [], byDay = () => {
-      const sums = new Map(); for (const r of rows) if (r.k !== 'ret') for (const n of ['', r.agent]) { const k = r.d + '|' + r.k + '|' + n; sums.set(k, (sums.get(k) || 0) + r.sum); }
-      const on = (d, k, n = '') => sums.get(d + '|' + k + '|' + n) || 0, days = [...new Set(rows.map(r => r.d))].sort();
-      if (days.length < 2) return '';
-      return `<details class="pl-days" ${U.days ? 'open' : ''}><summary>По дням: график и таблица</summary>${CH.columns(days.slice(-31).map(d => ({ label: UI.dm(d), values: [Math.max(0, on(d, 'pay', U.ag)), Math.max(0, on(d, 'ord', U.ag))] })), [{ name: 'Собрано', color: 'var(--c3)' }, { name: 'Заказы', color: 'var(--c1)' }], { fmt: UI.fmt0, height: 220 })}
-        ${PULSE.plain(LX.table(['День', ...L.map(a => '#' + a.n), '#Собрано', '#Заказы'], days.slice().reverse().map(d => `<tr><td>${UI.dateRu(d)}</td>${L.map(a => `<td class="n">${on(d, 'pay', a.n) ? f(on(d, 'pay', a.n)) : '<span class="mut">—</span>'}</td>`).join('')}<td class="n"><b>${f(on(d, 'pay'))}</b></td><td class="n">${f(on(d, 'ord'))}</td></tr>`), { max: '420px' }))}<p class="mut fd-note">В столбцах агентов — собранные деньги.</p></details>`;
-    };
-    if (rows.some(r => r.bal)) foot.push('«По балансу» — оплаты картой или перечислением: в списке оплат LINKO их нет, CRM видит их по балансу клиента. У закрытого периода сюда же входят оплаты 16–17 числа.');
-    if (U.per === 'plan' && PLAN.day() === 16 && rows.some(r => r.k === 'pay' && REP.days(per[0], r.d) < (CRMLocal.grace?.DAYS || 0))) foot.push('Оплаты 16–17 числа видны здесь по дням, а в план сбора идут прошлому периоду, поэтому в синей панели сбор периода меньше.');
-    if (per[1] >= today && per[0] <= today && LX.has()) {
-      const skip = LX.model().skipped.filter(p => p.date === today && p.amount > 0 && !/возврат/.test(p.why));
-      if (skip.length) foot.push(`⚠ Сегодня не вошло в сумму: ${skip.map(p => `${LX.cl(p.client)} ${UI.fmt0(p.amount)} ${esc(p.cur)} (${esc(p.why)})`).join(' · ')}`);
-    }
-    if (G.note) foot.push(esc(G.note));
-    const list = !open ? '' : !shown.length ? '<p class="mut">Ничего не найдено.</p>' : U.view === 'tm'
-      ? PULSE.plain(LX.table(['Когда', 'Клиент', 'Агент', 'Что', '#Сумма', 'Способ', 'Принял'], rows.filter(hit).sort((a, b) => (b.d + b.time).localeCompare(a.d + a.time)).slice(0, 1500).map(r => `<tr><td>${PULSE.when(r, multi) || '—'}</td><td>${LX.cl(r.client)}</td><td>${esc(r.agent)}</td><td>${PULSE.NAME[r.k]}${r.id ? ' №' + esc(r.id) : ''}</td><td class="n"><b class="${{ pay: 'pos', ret: 'neg' }[r.k] || ''}">${f(r.sum)}</b></td><td>${esc(r.way || '')}</td><td>${esc(r.by || '')}</td></tr>`), { max: '620px' }))
-      : PULSE.table(shown, { agent: !U.ag, multi });
-    const body = G.busy ? '<p class="mut" role="status">⏳ Загружаю эти дни из LINKO… до минуты.</p>' : `
-      <div class="dp-ags">${agent ? '' : card('', 'Вся команда', { pay, ord: tot('ord') }, `${C.length || !G.none ? nCl(new Set(C.map(c => c.client)).size) : ''}${tot('ret') ? ` · возвраты ${f(tot('ret'))}` : ''}`)}
-        ${L.map(a => card(a.n, a.n, a, [a.cl.size ? nCl(a.cl.size) : a.srv ? '' : 'пока ничего', pay > 0 && a.pay && !agent ? Math.round(a.pay / pay * 100) + '% сбора' : '', a.out ? `вне маршрута ${f(a.out)}` : '', a.ret ? `возвраты ${f(a.ret)}` : ''].filter(Boolean).join(' · '))).join('')}</div>
-      ${C.length ? `<div class="dp-bar"><div class="dp-seg" role="group" aria-label="Список">${[['cl', 'Клиенты'], ['tm', 'По времени']].map(([v, t]) => `<button type="button" data-plview="${v}" class="${open && (U.view || 'cl') === v ? 'on' : ''}">${t}</button>`).join('')}${open ? '<button type="button" data-plview="">Свернуть ✕</button>' : ''}</div>${open ? '' : '<span class="mut">Нажмите на агента — откроются его клиенты</span>'}</div>` : ''}
-      ${open && shown.length ? `<p class="dp-tot pl-list"><b>${esc(U.ag || 'Все агенты')}${q ? ` · «${esc(U.q)}»` : ''}:</b> собрано <b class="pos">${f(shown.reduce((s, c) => s + c.pay, 0))}</b> · заказы <b>${f(shown.reduce((s, c) => s + c.ord, 0))}</b> · ${nCl(shown.length)}</p>` : ''}${list}
-      ${multi ? byDay() : ''}${foot.map(t => `<p class="mut fd-note">${t}</p>`).join('')}`;
-    return `<section class="fd-sec pl-board"><h3>Кто сколько собрал и продал <small>${PULSE.label(per)} · клиенты по маршруту и вне маршрута${per[1] >= today && LX.payAt() ? ` · LINKO на ${new Date(LX.payAt()).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}` : ''}</small><button type="button" class="twin" id="plCsv">⬇ Excel</button></h3>${head}${body}</section>`;
-  },
-  // draws the board into its box; a click here redraws only the board, not the rest of «Пульс»
-  mount(box, D, agent) {
-    const U = PULSE.st, draw = () => { box.innerHTML = PULSE.board(D, agent); };
-    box.onclick = e => {
-      const t = s => e.target.closest(s); let b;
-      if ((b = t('[data-plper]'))) { U.per = b.dataset.plper; if (U.per === 'own' && !U.a) { U.b = PULSE.t0(); U.a = PLAN.from(U.b); } draw(); }
-      else if ((b = t('[data-plag]'))) { U.ag = U.ag === b.dataset.plag ? '' : b.dataset.plag; draw(); const l = U.ag && $('.pl-list', box); if (l && l.getBoundingClientRect().top > innerHeight - 160) l.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); }
-      else if ((b = t('[data-plview]'))) { U.view = b.dataset.plview; if (!U.view) { U.ag = ''; U.q = ''; } draw(); }
-      else if (t('#plCsv')) UI.csv(`собрано-и-заказы-${PULSE.csv.per.join('_')}.csv`, [['Дата', 'Время', 'Агент', 'Клиент', 'Что', 'Сумма $', 'Способ', 'Принял'], ...PULSE.csv.rows.map(r => [r.d, r.time, r.agent, r.client, PULSE.NAME[r.k], UI.c2(r.sum), r.way || '', r.by || ''])]);
-    };
-    box.onchange = e => { if (/^pl[AB]$/.test(e.target.id) && e.target.value) { U.a = $('#plA', box).value; U.b = $('#plB', box).value; draw(); } };
-    box.oninput = e => {
-      if (e.target.id !== 'plQ') return;
-      clearTimeout(PULSE._q);
-      PULSE._q = setTimeout(() => { const i = $('#plQ', box); if (!i) return; U.q = i.value; const p = i.selectionStart; draw(); const n = $('#plQ', box); if (n) { n.focus(); n.setSelectionRange(p, p); } }, 250);
-    };
-    if (!box._tg) { box._tg = true; box.addEventListener('toggle', e => { if (e.target.matches?.('.pl-days')) U.days = e.target.open; }, true); }
-    draw();
-  },
   css() {
     if (document.getElementById('plCss')) return;
     const s = document.createElement('style'); s.id = 'plCss';
-    s.textContent = `.pl-board h3 .twin{margin-left:auto}.pl-board .dp-seg{flex-wrap:wrap}.pl-board .dp-ags{grid-template-columns:repeat(auto-fill,minmax(min(230px,100%),1fr))}
-.pl-ag{cursor:pointer;gap:6px!important;overflow:hidden;color:var(--text);font:inherit}.pl-ag:focus-visible{outline:2px solid var(--tint);outline-offset:2px}.pl-ag.zero{opacity:.65}
-.pl-ag .dp-n{white-space:normal!important}.pl-2{display:grid;grid-template-columns:1fr 1fr;gap:8px}.pl-2>span{display:flex;flex-direction:column;min-width:0}.pl-2 b{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.pl-2 b.o{color:var(--text)}
-.pl-ag small{color:var(--text-2,var(--muted))}.pl-own{display:inline-flex;align-items:center;gap:6px}.pl-own input{min-height:36px}
-.pl-list{scroll-margin-top:90px}.pl-days{margin-top:12px}.pl-days>summary{cursor:pointer;font-weight:600;padding:8px 0}
-.gauge2 .gd{display:grid;grid-template-columns:1fr auto;gap:6px 10px;align-items:baseline;margin-top:12px;padding-top:12px;border-top:1px solid rgba(255,255,255,.22);font-size:13px;color:rgba(255,255,255,.85)}
-.gauge2 .gd b{font-size:20px;color:#fff;font-variant-numeric:tabular-nums}.gauge2 .gd .oilbar{grid-column:1/-1;height:8px}.gauge2 .gd small{grid-column:1/-1;font-size:12px;color:rgba(255,255,255,.85)}
-#fdHero .hero{padding:16px 18px;margin-bottom:14px}#fdHero .hp>div:last-child{display:none}#fdHero .hp .big{font-size:30px}
-@media (max-width:760px){.pl-board .dp-seg>button{padding:9px 11px}#fdHero .hero{display:block;padding:14px}#fdHero .hp{display:grid;grid-template-columns:1fr auto;gap:8px 12px;align-items:center;margin:0 0 12px}#fdHero .hp h3{margin:0;font-size:15px}#fdHero .hp .big{font-size:22px;margin:0}#fdHero .hp>div:nth-child(3){grid-column:1/-1}#fdHero .track-l{display:none}
-#fdHero .gauges{display:grid;grid-template-columns:1fr 1fr;gap:8px}#fdHero .gauge2{padding:11px;min-width:0}#fdHero .gv{font-size:19px}#fdHero .gv span{display:block;font-size:12px}#fdHero .gs{font-size:12px}#fdHero .gd{grid-template-columns:1fr}#fdHero .gd b{font-size:18px}}`;
+    s.textContent = `#fdHero .pl-strip{display:grid;grid-template-columns:auto minmax(0,1fr) minmax(0,1fr);gap:6px 28px;align-items:center;padding:10px 18px;margin:0 0 12px;border-radius:16px}
+.pl-per{display:flex;flex-direction:column;gap:2px;white-space:nowrap}.pl-per b{font-size:16px;color:#fff}.pl-per span{font-size:12.5px;color:rgba(255,255,255,.85);max-width:240px;overflow:hidden;text-overflow:ellipsis}
+.pl-g{min-width:0}.pl-g1{display:flex;align-items:baseline;gap:8px;color:rgba(255,255,255,.85);font-size:13px}.pl-g1 b{font-size:20px;color:#fff;font-variant-numeric:tabular-nums}.pl-g1 small{color:rgba(255,255,255,.85)}.pl-g1 .pct-tag{margin-left:auto}
+.pl-g .oilbar{height:7px;margin:5px 0}.pl-g2{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 12px;font-size:12.5px;color:rgba(255,255,255,.88)}.pl-g2 b{color:#fff;font-variant-numeric:tabular-nums}
+.pl-skip{margin:-4px 0 12px}
+@media (max-width:760px){#fdHero .pl-strip{grid-template-columns:1fr 1fr;align-items:start;gap:8px 14px;padding:10px 14px}.pl-per{grid-column:1/-1;flex-direction:row;justify-content:space-between;align-items:baseline}.pl-g1{flex-wrap:wrap;gap:0 6px}.pl-g1>span:first-child{flex:1}.pl-g1 b{order:3;flex-basis:100%;font-size:18px}.pl-g1 small{order:4}.pl-g2{flex-direction:column}}`;
     document.head.appendChild(s);
   },
 };

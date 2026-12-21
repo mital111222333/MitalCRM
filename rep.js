@@ -109,28 +109,6 @@ REP.agentText = (d, name) => {
   return lines.join('\n');
 };
 
-// ---------- hero: where the plan period stands (sales and money against the plan and the calendar) ----------
-// «today» (pulse.js): { sold, paid, needSold, needPaid, grace } — what is done today and how much this day needs; «who» — one agent's panel
-REP.hero = (d, { today = null, who = '' } = {}) => {
-  const T = agTotals(d), fc = d.forecast, pace = agPace(d), f = UI.fmt0, end = fc.period_end || d.upload.period_to;
-  const day = (now, need, grace) => `<div class="gd"><span>Сегодня</span><b>$${f(now)}</b>${need > 0 ? `<div class="oilbar"><i class="${now >= need ? 'done' : ''}" style="width:${Math.max(0, Math.min(now / need, 1)) * 100}%"></i></div><small>${now >= need ? `план на сегодня $${f(need)} выполнен ✓` : `план на сегодня $${f(need)} · осталось $${f(need - now)} · ${Math.round(now / need * 100)}%`}</small>` : grace ? '<small>16–17 числа оплаты идут в прошлый период, новый сбор начнётся 18-го</small>' : ''}</div>`;
-  const g = (title, now, plan, more, dayDelta, word, dayHtml = '') => {
-    const p = plan > 0 ? now / plan : null, cls = p === null ? '' : p >= 1 ? 'done' : pace !== null && p < pace * 0.6 ? 'low' : '';
-    const tag = p === null ? '' : `<span class="pct-tag ${p >= 1 ? 'ok' : pace !== null && p < pace * 0.6 ? 'lag' : pace !== null && p < pace * 0.9 ? 'mid' : ''}">${Math.round(p * 100)}%</span>`;
-    return `<div class="gauge2"><div class="gt"><span>${title}</span>${tag}</div><div class="gv">$${f(now)}${plan ? ` <span>из $${f(plan)}</span>` : ''}</div>
-      <div class="oilbar" title="${p === null ? 'План не задан' : Math.round(p * 100) + '% плана'}"><i class="${cls}" style="width:${p === null ? 0 : Math.min(p, 1) * 100}%"></i>${pace !== null && p !== null ? `<b style="left:calc(${Math.min(pace, 1) * 100}% - 1.5px)" title="По графику: ${Math.round(pace * 100)}%"></b>` : ''}</div>
-      <div class="gs">${dayHtml ? '' : `<span>${dayDelta ? `за день <b>+$${f(dayDelta)}</b>` : 'за день —'}</span>`}<span>${plan ? (now < plan ? `осталось ${word} <b>$${f(plan - now)}</b>` : '<b>план закрыт ✓</b>') : 'план не задан'}</span>${more ? `<span>с ожиданиями <b>$${f(now + more)}</b></span>` : ''}</div>${dayHtml}</div>`;
-  };
-  return `<section class="hero" aria-label="Итоги периода">
-    <div class="hp"><h3>${who ? esc(who) + ' · период' : 'Период плана'} ${UI.dm(d.upload.period_from)} — ${UI.dm(end)}</h3>
-      ${fc.projectable ? `<div class="big">${fc.days_left}<small>${UI.plural(fc.days_left, 'день', 'дня', 'дней')} до конца</small></div>
-      <div><div class="track"><i style="width:${Math.round(pace * 100)}%"></i></div><div class="track-l"><span>${UI.dm(d.upload.period_from)}</span><span>прошло ${Math.round(pace * 100)}%</span><span>${UI.dm(end)}</span></div></div>` : `<div class="big">${UI.dm(d.upload.taken_at)}</div>`}
-      <div style="font-size:12px;color:#8ea4b5">Данные на ${UI.dateRu(d.upload.taken_at)}. Белая метка на полосах — где команда должна быть по графику.</div></div>
-    <div class="gauges">${g('🛒 Продажи', T.sold, T.plan, T.more_sale || 0, T.d_sold, 'продать', today ? day(today.sold, today.needSold) : '')}${g('💰 Сбор денег', T.paid, T.pool, T.more_pool || 0, T.d_paid, 'собрать', today ? day(today.paid, today.needPaid, today.grace) : '')}</div>
-  </section>`;
-};
-
-
 // ---------- График оплат клиентов: «13-500$, 14-1000$» (ext.payPlan) ----------
 const PAYPLAN = {
   all: () => (CRMLocal.ext().payPlan ||= {}),

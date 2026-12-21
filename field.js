@@ -226,21 +226,22 @@ const FIELD = {
           : k === 'drive' ? `${FIELD.ic('car')}<span>едет</span><b class="fd-big">${Math.round(l.speed)} <small>км/ч</small></b>`
             : `${FIELD.ic('off')}<span>с ${FIELD.hm(l.fix_at)}</span><b class="fd-big">${FIELD.mins(age)}</b>`;
       const last = (r?.stops || []).filter(FIELD.isClient).slice(-3).reverse();
-      const o = { visit: 0, stop: 1, drive: 2, off: 3 }[k];
-      return { o, t: open ? Date.parse(open.started_at) : 0, html: `<button type="button" class="fd-ac ${k}" data-fda="${esc(l.device_id)}" data-day="${t}">
+      // 21.12: a card, not one big button — «Маршрут агента» is a button of its own inside it; the click anywhere else opens the day
+      return { n: l.device_name || '', html: `<div class="fd-ac ${k}" data-fda="${esc(l.device_id)}" data-day="${t}">
         <span class="fd-ac-top"><span class="fd-av" aria-hidden="true">${FIELD.initials(l.device_name)}</span><span class="fd-ac-name"><b>${esc(l.device_name)}</b>${l.agent_name ? `<small>${esc(l.agent_name)}</small>` : ''}</span><span class="fd-pill">${WORD[k]}</span></span>
         <span class="fd-ac-now">${line}</span>
         ${FIELD.miniLine(r, true)}
         <span class="fd-ac-stats">${L.plan ? FIELD.ring(L.done || 0, L.plan) : ''}
+          <button type="button" class="fd-rtb" data-fdr="${esc(l.device_id)}">${FIELD.ic('map')} Маршрут агента</button>
           <span class="fd-sts"><span class="fd-st"><b>${g.visits}</b><small>визитов</small></span>
           <span class="fd-st"><b>${FIELD.mins(g.at)}</b><small>у клиентов</small></span>
           <span class="fd-st"><b>${FIELD.wkm(r) != null ? Math.round(FIELD.wkm(r)) : '—'}</b><small>рабочих км</small></span></span></span>
         <span class="fd-ac-money"><span class="${L.orders ? 'ok' : ''}">заказы <b>${FIELD.money(L.orders)}</b>${L.orders_n ? ` <small>(${L.orders_n})</small>` : ''}</span><span class="${L.paid ? 'ok' : ''}">оплаты <b>${FIELD.money(L.paid)}</b></span>${L.rejections ? `<span class="bad">отказы <b>${L.rejections}</b></span>` : ''}${g.otherN ? `<span>стоял не у клиентов <b>${FIELD.mins(g.other)}</b></span>` : ''}</span>
         ${last.length ? `<span class="fd-ac-last">${last.map(s => `<span><i class="${FIELD.kind(s)}"></i>${FIELD.hm(s.a)} ${esc(s.name)} · ${FIELD.mins(FIELD.stopMs(s))}</span>`).join('')}</span>` : '<span class="fd-ac-last mut">визитов к клиентам сегодня ещё нет</span>'}
         ${FIELD.repLine(D, l.device_id, t)}
-        <span class="fd-ac-more">Карта, визиты и отчёты →</span></button>` };
-    }).sort((x, y) => x.o - y.o || x.t - y.t);
-    return `<section class="fd-sec fd-nowsec"><h3>Сейчас <small>нажмите на агента — ниже откроется его день: карта, визиты к клиентам и его отчёты</small></h3><div class="fd-acgrid">${cards.map(c => c.html).join('')}</div></section>`;
+        <button type="button" class="fd-ac-more">Карта, визиты и отчёты →</button></div>` };
+    }).sort((x, y) => x.n.localeCompare(y.n, 'ru')); // always the same places, whatever the agents do
+    return `<section class="fd-sec fd-nowsec"><h3>Сейчас <small>нажмите на агента — ниже откроется его день · обновляется каждые 30 секунд</small></h3><div class="fd-acgrid">${cards.map(c => c.html).join('')}</div></section>`;
   },
   repLine(D, devId, day) {
     const R = FIELD.reps(D, devId, day), ms = FIELD.moState(R.m), vs = R.vr.filter(v => v.status !== 'skipped');
@@ -261,7 +262,7 @@ const FIELD = {
     const cards = D.agents.map(a => {
       const r = D.rows.find(x => x.device_id === a.id && x.day === day); if (!r) return '';
       const g = FIELD.agg([r]), L = r.linko || {}, last = (r.stops || []).filter(FIELD.isClient);
-      return `<button type="button" class="fd-ac past" data-fda="${esc(a.id)}" data-day="${day}">
+      return `<div class="fd-ac past" data-fda="${esc(a.id)}" data-day="${day}">
         <span class="fd-ac-top"><span class="fd-av" aria-hidden="true">${FIELD.initials(a.name)}</span><span class="fd-ac-name"><b>${esc(a.name)}</b>${a.linko ? `<small>${esc(a.linko)}</small>` : ''}</span><span class="fd-pill">${typeof DS !== 'undefined' && DS.leave(r) ? DS.hmT(DS.leave(r)) : r.home_out ? FIELD.hm(r.home_out) : FIELD.hm(r.first_at)}–${r.home_in ? FIELD.hm(r.home_in) : FIELD.hm(r.last_at)}</span></span>
         ${FIELD.miniLine(r, false)}
         <span class="fd-ac-stats">${L.plan ? FIELD.ring(L.done || 0, L.plan) : ''}
@@ -271,7 +272,7 @@ const FIELD = {
         <span class="fd-ac-money"><span class="${L.orders ? 'ok' : ''}">заказы <b>${FIELD.money(L.orders)}</b>${L.orders_n ? ` <small>(${L.orders_n})</small>` : ''}</span><span class="${L.paid ? 'ok' : ''}">оплаты <b>${FIELD.money(L.paid)}</b></span>${L.rejections ? `<span class="bad">отказы <b>${L.rejections}</b></span>` : ''}${g.otherN ? `<span>стоял не у клиентов <b>${FIELD.mins(g.other)}</b></span>` : ''}</span>
         ${last.length ? `<span class="fd-ac-last">${last.slice(-3).reverse().map(s => `<span><i class="${FIELD.kind(s)}"></i>${FIELD.hm(s.a)} ${esc(s.name)} · ${FIELD.mins(FIELD.stopMs(s))}</span>`).join('')}</span>` : '<span class="fd-ac-last mut">визитов к клиентам не было</span>'}
         ${FIELD.repLine(D, a.id, day)}
-        <span class="fd-ac-more">Карта, визиты и отчёты →</span></button>`;
+        <button type="button" class="fd-ac-more">Карта, визиты и отчёты →</button></div>`;
     }).filter(Boolean);
     if (!cards.length) return '';
     return `<section class="fd-sec fd-nowsec"><h3>Агенты · ${FIELD.dlabel(day, true)} <small>нажмите на агента — ниже откроется его день: карта, визиты к клиентам и его отчёты</small></h3><div class="fd-acgrid">${cards.join('')}</div></section>`;
@@ -496,7 +497,8 @@ const FIELD = {
     const s = document.createElement('style'); s.id = 'fdCss';
     s.textContent = `
 .fd-i{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vertical-align:-4px}
-.fd-bar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin:0 0 16px}
+.fd-bar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin:0 0 12px}
+.fd-ttl{display:flex;align-items:baseline;gap:10px;margin-right:4px}.fd-ttl h2{margin:0;font-size:24px;line-height:1.2}.fd-ttl .mut{font-size:13px}.fd-acts{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
 .fd-seg-c{display:inline-flex;background:var(--fill);border-radius:12px;padding:3px;gap:2px;flex-wrap:wrap}
 .fd-seg-c button{border:0;background:none;color:inherit;font:inherit;font-size:14px;padding:8px 14px;border-radius:9px;min-height:38px;cursor:pointer;transition:background .15s}
 .fd-seg-c button[aria-pressed=true]{background:var(--card);box-shadow:0 1px 3px rgba(0,0,0,.18);font-weight:600}
@@ -550,7 +552,7 @@ html.fd-noscroll,html.fd-noscroll body{overflow:hidden}
 .fd-set label{display:block;margin:10px 0 4px;font-weight:600}.fd-set input[type=text],.fd-set input[type=number]{width:100%}
 .fd-acgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr));gap:12px}
 .fd-ac{all:unset;box-sizing:border-box;cursor:pointer;display:flex;flex-direction:column;gap:10px;padding:14px;border-radius:16px;min-width:0;position:relative;overflow:hidden;background:linear-gradient(160deg,color-mix(in srgb,var(--ac,#8e8e93) 16%,var(--card)) 0%,var(--card) 55%);border:1px solid color-mix(in srgb,var(--ac,#8e8e93) 35%,var(--line));transition:transform .18s,box-shadow .18s}
-.fd-ac:hover{transform:translateY(-2px);box-shadow:0 10px 28px -12px color-mix(in srgb,var(--ac,#000) 60%,transparent)}.fd-ac:focus-visible{outline:2px solid var(--tint);outline-offset:2px}
+.fd-ac:hover{transform:translateY(-2px);box-shadow:0 10px 28px -12px color-mix(in srgb,var(--ac,#000) 60%,transparent)}
 .fd-ac.visit{--ac:var(--tint)}.fd-ac.stop{--ac:var(--st-warn,#d98a00)}.fd-ac.drive{--ac:var(--st-good,#30a46c)}.fd-ac.off{--ac:#8e8e93}
 .fd-ac-top{display:flex;align-items:center;gap:10px;min-width:0}.fd-ac-name{flex:1;min-width:0;display:flex;flex-direction:column}.fd-ac-name b{font-size:15px;overflow-wrap:anywhere}.fd-ac-name small{font-size:12px;color:var(--text-2,var(--muted))}
 .fd-av{flex:none;width:40px;height:40px;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:14px;color:#fff;background:var(--ac,var(--tint));box-shadow:0 0 0 3px color-mix(in srgb,var(--ac,var(--tint)) 30%,transparent)}
@@ -561,22 +563,23 @@ html.fd-noscroll,html.fd-noscroll body{overflow:hidden}
 .fd-mini{position:relative;display:block;height:10px;border-radius:5px;background:var(--fill);overflow:hidden}.fd-mini .fd-seg{top:0;bottom:0;border-radius:0}.fd-mini i{position:absolute;top:0;bottom:0;width:2px;background:var(--text)}
 .fd-mini-h{display:flex;justify-content:space-between;font-size:10px;color:var(--text-2,var(--muted));margin-top:-6px}
 .fd-ac-stats{display:flex;flex-direction:column;gap:10px}
-.fd-sts{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.fd-st{display:flex;flex-direction:column;line-height:1.15;padding:8px 10px;border-radius:10px;background:var(--fill);min-width:0}.fd-st b{font-size:18px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.fd-st small{font-size:11px;color:var(--text-2,var(--muted))}
-.fd-route{--rc0:#fb923c;--rc1:#f43f5e;display:flex;align-items:center;gap:16px;padding:12px 14px;border-radius:14px;background:radial-gradient(120% 140% at 0% 50%,color-mix(in srgb,var(--rc0) 14%,transparent),transparent 60%),var(--fill);border:1px solid color-mix(in srgb,var(--rc0) 22%,transparent)}
+.fd-sts{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.fd-st{display:flex;flex-direction:column;line-height:1.2;padding:8px;border-radius:10px;background:var(--fill);min-width:0}.fd-st b{font-size:16px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.fd-st small{font-size:11px;color:var(--text-2,var(--muted))}
+.fd-route{--rc0:#fb923c;--rc1:#f43f5e;display:flex;align-items:center;gap:14px;padding:8px 12px;border-radius:14px;background:radial-gradient(120% 140% at 0% 50%,color-mix(in srgb,var(--rc0) 14%,transparent),transparent 60%),var(--fill);border:1px solid color-mix(in srgb,var(--rc0) 22%,transparent)}
 .fd-route.half{--rc0:#38bdf8;--rc1:#6366f1}.fd-route.full{--rc0:#34d399;--rc1:#059669}
-.fd-ring{position:relative;flex:none;width:104px;height:104px}.fd-ring svg{width:100%;height:100%;display:block;overflow:visible}
+.fd-ring{position:relative;flex:none;width:84px;height:84px}.fd-ring svg{width:100%;height:100%;display:block;overflow:visible}
 .fd-ring circle{fill:none;stroke-width:8}.fd-ring .bg{stroke:color-mix(in srgb,var(--text) 12%,transparent)}
 .fd-ring .s0{stop-color:var(--rc0)}.fd-ring .s1{stop-color:var(--rc1)}
 .fd-ring-c{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1}
-.fd-ring-c b{font-size:34px;font-weight:800;letter-spacing:-1px;font-variant-numeric:tabular-nums}.fd-ring-c small{margin-top:3px;font-size:12px;font-weight:600;color:var(--text-2,var(--muted))}
+.fd-ring-c b{font-size:28px;font-weight:800;letter-spacing:-1px;font-variant-numeric:tabular-nums}.fd-ring-c small{margin-top:3px;font-size:12px;font-weight:600;color:var(--text-2,var(--muted))}
 .fd-route-t{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}.fd-route-t>small{font-size:11px;font-weight:600;letter-spacing:.6px;text-transform:uppercase;color:var(--text-2,var(--muted))}
 .fd-route-t>b{font-size:28px;font-weight:800;line-height:1;font-variant-numeric:tabular-nums;color:var(--rc0)}.fd-route-t>b i{font-style:normal;font-size:16px;margin-left:1px;opacity:.8}
 .fd-route-t>span{font-size:13px;color:var(--text-2,var(--muted))}.fd-route-t>span b{color:var(--text)}
 .fd-route-bar{display:block;height:6px;border-radius:3px;background:color-mix(in srgb,var(--text) 12%,transparent);overflow:hidden;margin-top:2px}.fd-route-bar i{display:block;height:100%;border-radius:3px;background:linear-gradient(90deg,var(--rc0),var(--rc1))}
-.fd-ac-money{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:13px;color:var(--text-2,var(--muted))}.fd-ac-money b{color:var(--text);font-variant-numeric:tabular-nums}.fd-ac-money .ok b{color:var(--st-good-text)}.fd-ac-money .bad b{color:var(--st-crit-text)}
+.fd-rtb{all:unset;box-sizing:border-box;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:8px;min-height:38px;padding:6px 12px;border-radius:10px;font-size:14px;font-weight:600;color:var(--tint);background:color-mix(in srgb,var(--tint) 14%,transparent)}.fd-rtb:hover{background:color-mix(in srgb,var(--tint) 24%,transparent)}.fd-rtb:focus-visible,.fd-ac-more:focus-visible{outline:2px solid var(--tint);outline-offset:2px}
+.fd-ac-money{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:15px;color:var(--text-2,var(--muted))}.fd-ac-money b{font-size:18px;color:var(--text);font-variant-numeric:tabular-nums}.fd-ac-money .ok b{color:var(--st-good-text)}.fd-ac-money .bad b{color:var(--st-crit-text)}
 .fd-ac-last{display:flex;flex-direction:column;gap:3px;font-size:12px;border-top:1px solid var(--line);padding-top:8px}.fd-ac-last>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fd-ac-last i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px}.fd-ac-last i.sale{background:var(--st-good)}.fd-ac-last i.client{background:var(--tint)}.fd-ac-last i.rej{background:var(--st-crit)}
-.fd-ac-more{font-size:12px;font-weight:600;color:var(--tint);align-self:flex-end}
+.fd-ac-more{all:unset;cursor:pointer;margin-top:auto;font-size:13px;font-weight:600;color:var(--tint);align-self:flex-end}
 .fd-dname{display:flex;align-items:center;gap:10px}.fd-dname .fd-av{--ac:var(--tint)}.fd-h4{margin:14px 0 2px;font-size:15px}
 .fd-charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:14px;margin:0 0 8px}.fd-chart{background:var(--fill);border-radius:12px;padding:10px 12px;min-width:0}.fd-chart h4{margin:0 0 6px;font-size:13px;font-weight:600}
 .fd-bars{display:flex;align-items:flex-end;gap:3px;height:130px;overflow-x:auto}.fd-bar1{all:unset;cursor:pointer;flex:1 0 18px;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;gap:2px}
@@ -658,13 +661,14 @@ EXT_PAGES.field = async el => {
   const S = FIELD.st;
   S.period = ['today', 'yesterday'].includes(FIELD.ls('period')) ? FIELD.ls('period') : 'today';
   const PER = [['today', 'Сегодня'], ['yesterday', 'Вчера']];
-  el.innerHTML = `<div class="page-head"><div><h2>Пульс</h2><div class="sub" id="fdSub">Загружаю…</div></div>
-    <div class="actions"><button class="btn gray" id="fdBell" type="button" hidden>${FIELD.ic('bell')} Уведомления</button><button class="btn gray" id="fdSet" type="button" hidden>${FIELD.ic('gear')} Настройки</button><a class="btn gray" href="#/gps">${FIELD.ic('map')} Карта</a></div></div>
-    <div class="fd-bar"><div class="fd-seg-c" role="group" aria-label="День">${PER.map(([v, t]) => `<button type="button" data-p="${v}" aria-pressed="${S.period === v}">${t}</button>`).join('')}
+  // 21.12: the title, the day, the agent and the buttons — one row, the rest of the screen is for the agents
+  el.innerHTML = `<div class="fd-bar"><div class="fd-ttl"><h2>Пульс</h2><span class="mut" id="fdSub">Загружаю…</span></div>
+      <div class="fd-seg-c" role="group" aria-label="День">${PER.map(([v, t]) => `<button type="button" data-p="${v}" aria-pressed="${S.period === v}">${t}</button>`).join('')}
       <label class="fd-cal" id="fdCal">${FIELD.ic('cal')}<span id="fdCalT">Календарь</span><input type="date" id="fdDayPick" aria-label="Выбрать день в календаре"></label></div>
       <select id="fdAgent" aria-label="Агент"><option value="">Все агенты</option></select>
-      <select id="fdScope" hidden aria-label="Чьи агенты"></select></div>
-    <div id="fdHero"></div><div id="fdMoney"></div><div id="fdBody"></div>`;
+      <select id="fdScope" hidden aria-label="Чьи агенты"></select>
+      <span class="fd-acts"><button class="btn gray" id="fdBell" type="button" hidden>${FIELD.ic('bell')} Уведомления</button><button class="btn gray" id="fdSet" type="button" hidden>${FIELD.ic('gear')} Настройки</button><a class="btn gray" href="#/gps">${FIELD.ic('map')} Карта</a></span></div>
+    <div id="fdHero"></div><div id="fdBody"></div>`;
   const t = FIELD.today(), pick = $('#fdDayPick', el);
   pick.max = t;
   // the calendar button shows the chosen day; «Сегодня» / «Вчера» light up when the day is one of them
@@ -709,18 +713,15 @@ EXT_PAGES.field = async el => {
     const [a, b] = D.range;
     if (typeof RPT !== 'undefined') RPT.css();
     const view = { ...D, agents: S.agent ? D.agents.filter(x => x.id === S.agent) : D.agents, rows: S.agent ? D.rows.filter(r => r.device_id === S.agent) : D.rows, live: S.agent ? D.live.filter(r => r.device_id === S.agent) : D.live };
-    $('#fdSub', el).textContent = `${a === b ? FIELD.dlabel(a, true) : FIELD.dlabel(a) + ' – ' + FIELD.dlabel(b)} · агентов: ${view.agents.length}${D.withToday ? ' · «Сейчас» обновляется каждые 30 секунд' : ''}`;
+    $('#fdSub', el).textContent = `${a === b ? FIELD.dlabel(a, true) : FIELD.dlabel(a) + ' – ' + FIELD.dlabel(b)} · агентов: ${view.agents.length}`;
     // the opened day: a click, or the last day of the agent picked above
     let focus = S.focus && view.agents.some(x => x.id === S.focus.device) && S.focus.day >= a && S.focus.day <= b ? S.focus : null;
     if (!focus && S.agent) { const last = [...D.days].reverse().find(d => view.rows.some(r => r.day === d)); if (last) focus = { device: S.agent, day: last }; }
     const body = $('#fdBody', el), keep = soft ? window.scrollY : null;
-    // the money (pulse.js): the blue panel and the board live in their own boxes; a board being typed in is left alone
-    if (window.PULSE?.has()) {
-      const box = $('#fdMoney', el), typing = soft && box.contains(document.activeElement) && /^(INPUT|SELECT)$/.test(document.activeElement.tagName);
+    if (window.PULSE?.has()) { // the blue strip (pulse.js)
       let hero = ''; try { hero = await PULSE.hero(D, S.agent); } catch (e) { console.warn('Пульс: панель периода', e); }
       if (!el.isConnected || !$('#fdHero', el)) return;
       $('#fdHero', el).innerHTML = hero;
-      if (!typing) try { PULSE.mount(box, D, S.agent); } catch (e) { console.warn('Пульс: деньги', e); box.innerHTML = ''; }
     }
     const empty = !view.agents.length ? UI.empty('Агентов не видно', FIELD.isMgr() ? 'Выберите выше, чьих агентов показать, или другой период.' : 'За этот период данных нет, или за вами пока не закреплены агенты с GPS.') : '';
     body.innerHTML = empty || `${FIELD.nowCards(view)}${FIELD.dayCards(view)}${focus ? FIELD.dayView(D, focus.device, focus.day) : ''}${FIELD.table(view)}${FIELD.mileage(view)}${FIELD.feed(view)}
@@ -736,6 +737,8 @@ EXT_PAGES.field = async el => {
   el.addEventListener('click', e => {
     const p = e.target.closest('[data-p]');
     if (p) { S.period = p.dataset.p; FIELD.ls('period', S.period); S.focus = null; showDay(); draw(); return; }
+    const rt = e.target.closest('[data-fdr]');
+    if (rt && D) { AROUTE.open(D, rt.dataset.fdr); return; }
     const c = e.target.closest('[data-fda]');
     if (c && D) { openDay(c.dataset.fda, c.dataset.day); return; }
     if (e.target.closest('#fdClose')) { S.focus = null; S.agent = ''; draw(); }

@@ -268,7 +268,7 @@ EXT_PAGES.lxcross = async el => {
 };
 LX.debtOf = name => { try { const S = CRMLocal.engine.getState(), u = S.ag.uploads.slice().sort((a, b) => (a.taken_at < b.taken_at ? 1 : a.taken_at > b.taken_at ? -1 : b.id - a.id))[0]; const r = u?.rows.find(x => x.client === name); return r && r.b1 < 0 ? -r.b1 : 0; } catch { return 0; } };
 
-// «Оплаты по дням» moved into «Пульс» on 16.12.2026 (pulse.js, the board «Кто сколько собрал и продал»)
+// «Оплаты по дням» moved into «Пульс» on 16.12.2026 (pulse.js)
 
 // ---------- Заказы по дням: who ordered what today ----------
 LX.qnorm = s => String(s || '').toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim();
