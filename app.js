@@ -104,17 +104,20 @@ function render() {
     lxday: '<path d="M6 6h15l-2 8H7zM6 6 5 3H2M9 20a1 1 0 1 0 0-.1M18 20a1 1 0 1 0 0-.1"/>',
     agents: '<path d="M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm-7 10a7 7 0 0 1 14 0m1-10a3 3 0 1 0 0-6m2 16h3a6 6 0 0 0-4-5.6"/>',
   };
-  const tab = (r, t) => `<a href="#/${r}" data-r="${r}"><svg viewBox="0 0 24 24" aria-hidden="true">${ICON[r]}</svg><span>${t}</span></a>`;
+  // phone bottom bar: the four sections chosen in «Меню → Настроить нижнюю панель» (mob.js), else the old set
+  const tab = (r, t) => `<a href="#/${r}" data-r="${r}"><svg viewBox="0 0 24 24" aria-hidden="true">${window.MOB ? `<path d="${MOB.icon(r)}"/>` : ICON[r]}</svg><span>${esc(t)}</span></a>`;
+  const TABS = window.MOB ? MOB.tabs() : [['field', 'Пульс'], ['lxday', 'Заказы'], ['collect', 'Долги'], ['leaders', 'Лидеры']];
+  const MORE = window.MOB ? '<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/>' : ICON.more;
   app.innerHTML = `<aside class="side" id="side" aria-label="Разделы"><a class="brandmark" href="#/${landing() || 'home'}"><b>mital</b><span>CRM супервайзера</span></a><nav class="sidenav">${sections}</nav></aside>
     <div class="shell"><nav class="top"><button class="burger" id="burger" aria-label="Меню" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true">${ICON.more}</svg></button><a class="logo" href="#/${landing() || 'home'}">mital</a><span class="crumb" id="crumb"></span><span class="spacer"></span>
     ${me.branch ? `<span class="branchlock" title="Ваш доступ ограничен этим филиалом">Филиал: ${esc(me.branch)}</span>` : '<select id="branch" class="branch" title="Филиал" aria-label="Филиал"><option value="">Все филиалы</option></select>'}
         <span class="user" id="me" title="Профиль и смена пароля">${esc(me.name)}<span class="role"> · ${esc(me.role)}</span></span><span class="user" id="out">Выйти</span></nav><div class="hubwrap"><nav class="tabs no-print" id="hubtabs" aria-label="Вкладки раздела" hidden></nav></div><main id="page"></main></div>
-    <nav class="tabbar" aria-label="Быстрые разделы">${tab('field', 'Пульс')}${tab('lxday', 'Заказы')}${tab('collect', 'Долги')}${tab('leaders', 'Лидеры')}<a href="#" id="tbMore"><svg viewBox="0 0 24 24" aria-hidden="true">${ICON.more}</svg><span>Ещё</span></a></nav>
+    <nav class="tabbar" aria-label="Быстрые разделы">${TABS.map(([r, t]) => tab(r, t)).join('')}<a href="#" id="tbMore" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true">${MORE}</svg><span>${window.MOB ? 'Меню' : 'Ещё'}</span></a></nav>
     <div class="scrim" id="scrim"></div>`;
   const burger = $('#burger'), side = $('#side');
   const setOpen = open => { document.body.classList.toggle('drawer', open); burger.setAttribute('aria-expanded', open); };
   burger.onclick = () => setOpen(!document.body.classList.contains('drawer'));
-  $('#tbMore').onclick = e => { e.preventDefault(); setOpen(!document.body.classList.contains('drawer')); };
+  $('#tbMore').onclick = e => { e.preventDefault(); if (window.MOB) { setOpen(false); MOB.sheet(); } else setOpen(!document.body.classList.contains('drawer')); };
   $('#scrim').onclick = () => setOpen(false);
   side.querySelectorAll('a').forEach(a => a.addEventListener('click', () => setOpen(false)));
   $('#me').onclick = profileModal;

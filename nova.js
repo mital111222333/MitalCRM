@@ -32,6 +32,7 @@
     cloud: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM4 12h2m12 0h2M12 4v2m0 12v2M6.3 6.3l1.4 1.4m8.6 8.6 1.4 1.4M6.3 17.7l1.4-1.4m8.6-8.6 1.4-1.4',
   };
   const SEARCH = 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zm10 3-5-5';
+  window.NV_IC = IC; // the phone bar and menu sheet (mob.js) use the same icons
 
   // the frame is redrawn as a whole (app.js render): decorate it each time
   function decorate() {

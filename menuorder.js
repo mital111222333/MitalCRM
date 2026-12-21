@@ -138,9 +138,11 @@ body.menuedit .tabbar { display: none; }`;
   // the app redraws the whole frame (render) — put the button back each time; a redraw ends editing
   addEventListener('DOMContentLoaded', () => {
     const app = document.getElementById('app'); if (!app) return;
-    new MutationObserver(() => {
+    const put = () => {
       const side = document.getElementById('side'); if (!side || side.querySelector('.sidefoot')) return;
       document.body.classList.remove('menuedit'); model = null; foot();
-    }).observe(app, { childList: true });
+    };
+    new MutationObserver(put).observe(app, { childList: true });
+    put(); // the frame may already be drawn before this page event: the button was missing then
   });
 })();
