@@ -25,6 +25,8 @@ test('quiet: listed brands, a car, «yo\'q», a known unlisted brand, words of t
   assert.deepEqual(K(R('[10:00 ❓] Shell, Castrol narxi?', [])), []);
   assert.deepEqual(K(R('', [P('Ravshan Oil', '')])), [['brand', '']]); assert.deepEqual(K(R('', [P('Ravshan Oil', '')]), [{ ...P('Ravshan Oil', ''), status: 'ok', report_id: 9, day: '2026-12-01' }]), []);
   assert.deepEqual(K(R('[1 🎤] Shell 130', [], { owner_state: 'ok', data: { prices: [], owner_edit: {} } })), []);
+  const moved = o => ADC.check({ client: 'Shop A', owner_state: 'new', transcript: '[1 ✍️] Tuzatish: Shop A emas', data: { owner_edit: o } }, []).length;
+  assert.deepEqual([moved({}), moved({ client: { from: 'X', to: 'Shop A' } })], [1, 0]); // the owner has already moved it
   assert.deepEqual(K(R('[1 🎤] Mitanol dizel 10W-40', [P('Mitanol', '10W-40 SL/CF', { ours: true })])), [], 'CF is a diesel class');
   assert.deepEqual(K({ id: 1 }), []);
 });

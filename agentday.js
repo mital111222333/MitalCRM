@@ -53,9 +53,9 @@ const AD = {
   // the base pages and the counters read their tables again
   stale() { if (typeof RV !== 'undefined') RV.loaded = false; if (typeof KB !== 'undefined') KB.loaded = false; if (typeof REV !== 'undefined') REV.n = null; },
   // the owner's own correction: the bot function rebuilds everything the report brings into the base
-  async save(id, data, dossier) {
+  async save(id, data, dossier, client) {
     const sb = AD.sb(), { data: { session } } = await sb.auth.getSession(); if (!session) throw new Error('Войдите в CRM');
-    const r = await fetch(`${sb.supabaseUrl || 'https://oxchgcfyzszemqlvdjjr.supabase.co'}/functions/v1/team-bot?act=vedit`, { method: 'POST', headers: { Authorization: 'Bearer ' + session.access_token, 'Content-Type': 'application/json' }, body: JSON.stringify({ id, data, ...(dossier == null ? {} : { dossier }) }) });
+    const r = await fetch(`${sb.supabaseUrl || 'https://oxchgcfyzszemqlvdjjr.supabase.co'}/functions/v1/team-bot?act=vedit`, { method: 'POST', headers: { Authorization: 'Bearer ' + session.access_token, 'Content-Type': 'application/json' }, body: JSON.stringify({ id, data, ...(dossier == null ? {} : { dossier }), ...(client ? { client } : {}) }) });
     const j = await r.json().catch(() => ({})); AD.stale(); if (!r.ok || !j.ok) throw new Error(j.error || 'сервер не ответил'); return j;
   },
   // ── 21.12 «Что выучил помощник»: the spellings he took from the corrections (team_words; team-bot learn.ts); wrong ones are removed here ──
@@ -140,10 +140,21 @@ const AD = {
     if (!l.length) return r.transcript ? `<details><summary>Слова агента (текстом, голосовых нет)</summary><pre class="ad-pre">${esc(r.transcript)}</pre></details>` : '';
     return `<div class="ad-vo"><span class="mut">Голосовые агента</span>${l.map((x, i) => `<button type="button" class="rp-play" data-rpv="vr:${r.id}:${i}" aria-label="Прослушать голосовое ${i + 1}, ${esc(x.t || '')}">▶ <span>${esc(x.t || i + 1)}</span><small>${sec(x.sec)}</small></button>`).join('')}</div>`;
   },
+  // the clients of the report's agent, for moving a report written down under the wrong one
+  async clientsOf(uid) {
+    const { data, error } = await AD.sb().from('agent_cabinets').select('list:data->clients').eq('agent_id', uid).maybeSingle();
+    return error || !Array.isArray(data?.list) ? [] : [...new Set(data.list.map(c => c?.name).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  },
+  // what the server could not put right by itself after a move
+  movedNote(mv) {
+    const l = [!mv.old && `Досье «${mv.from}» после этого отчёта уже переписывалось. Откройте этого клиента в «Базе клиентов» и уберите из досье чужие сведения.`, !mv.dossier && `Досье «${mv.to}» не обновилось: помощник не ответил. Цены и сведения перенесены, досье дополнится после следующего визита.`].filter(Boolean);
+    if (!l.length) return;
+    const m = modal(`<h3>Отчёт перенесён, но проверьте досье</h3>${l.map(x => `<p>${esc(x)}</p>`).join('')}<div class="bar"><span class="spacer"></span><button class="btn" id="adMv" type="button">Понятно</button></div>`); $('#adMv', m.el).onclick = () => m.close();
+  },
   // ── «Исправить»: every field of the report; only what was changed is sent ──
   async form(r, after) {
     const d = r.data || {}, o = d.order || {}, p = d.payment || {}, ok = r.owner_state === 'ok', v0 = x => esc(x ?? '');
-    let dos = null;
+    let dos = null; const was = r.crm_client || r.client, names = await AD.clientsOf(r.user_id).catch(() => []);
     if (!ok) { const { data } = await AD.sb().from('kb_pending').select('id,row').eq('report_id', r.id).eq('kind', 'dossier').eq('status', 'new').limit(1); dos = data?.[0]?.row?.notes ?? null; }
     const cur = (f, c) => `<select data-p="${f}" aria-label="Валюта"><option value="USD">$</option><option value="UZS" ${c === 'UZS' ? 'selected' : ''}>сум</option></select>`;
     const numb = (f, v, l) => `<input data-p="${f}" type="number" step="0.01" min="0" inputmode="decimal" value="${v0(v)}" aria-label="${l}" placeholder="—">`;
@@ -155,6 +166,8 @@ const AD = {
     const uniq = f => [...new Set(AD.prices.map(x => x[f]).filter(Boolean))].sort().map(x => `<option value="${esc(x)}">`).join('');
     const m = modal(`<h3>Исправить отчёт</h3><p class="mut">${esc(r.crm_client || r.client)} · ${esc(r.agent)}, ${UI.dateRu(r.day)}. Марку или класс масла достаточно исправить в таблице цен: в тексте отчёта они поменяются сами.</p>${AD.voices(r)}${AD.warnHtml(r, true)}
       <datalist id="adBr">${['Mitanol', 'Golden Booster', 'Liman', 'DELPIN', 'MATTEX', 'ECO FILTER'].map(x => `<option value="${x}">`).join('')}${uniq('brand')}</datalist><datalist id="adPd"><option value="10W-40 CI-4"><option value="10W-40 SL">${uniq('product')}</datalist>
+      <datalist id="adCl">${names.map(x => `<option value="${esc(x)}">`).join('')}</datalist><div class="form ad-form"><label class="w">Клиент<input id="adCli" list="adCl" value="${esc(was)}" autocomplete="off" ${names.length ? '' : 'disabled'}></label></div>
+      <p class="mut" id="adCln">${names.length ? 'Отчёт не про этого клиента? Сотрите имя и выберите другого.' : 'Список клиентов агента не загрузился, сменить клиента сейчас нельзя.'}</p>
       <h4>Цены в магазине</h4><div id="adPrs">${(d.prices || []).map(prow).join('')}</div><button class="btn gray" type="button" id="adPrAdd">Добавить масло</button>
       <h4>Отчёт</h4><div class="form ad-form">${inp('contact', 'С кем', d.contact)}${inp('stock', 'Остаток нашего', d.stock)}${area('talk', 'Разговор', d.talk, 4)}${area('offered', 'Предложил', d.offered)}${area('answer', 'Ответ клиента', d.answer, 3)}${area('terms', 'Условия', d.terms)}
         <label>Заказ<select data-f="order.made"><option value="">не сказал</option><option value="1" ${o.made === true ? 'selected' : ''}>есть</option><option value="0" ${o.made === false ? 'selected' : ''}>нет</option></select></label>${inp('order.what', 'Что заказал', o.what)}${inp('order.sum', 'Сумма заказа', o.sum, N)}${cu('order.currency', o.currency)}${area('order.why_not', 'Почему нет заказа', o.why_not)}
@@ -167,28 +180,34 @@ const AD = {
       f.prices = [...m.el.querySelectorAll('.ad-pr')].map(l => { const x = { key: l.dataset.key }; l.querySelectorAll('[data-p]').forEach(e => { x[e.dataset.p] = e.value.trim(); }); return x; }).filter(x => x.brand || x.product);
       return f;
     };
+    const cli = $('#adCli', m.el), pick = () => { const v = cli.value.trim(); return cli.disabled || v === was ? '' : names.find(x => x === v) || names.find(x => x.toLowerCase() === v.toLowerCase()) || null; }; // '' — the same, null — no such client
+    cli.oninput = () => {
+      const to = pick(), box = m.el.querySelector('[data-f="dossier"]')?.closest('label'); if (box) box.hidden = !!to;
+      $('#adCln', m.el).textContent = to ? `Отчёт, цены, сведения и досье перейдут к «${to}», у «${was}» они уберутся.` : to === '' ? 'Отчёт не про этого клиента? Сотрите имя и выберите другого.' : 'Выберите клиента из списка.';
+    };
     const start = read(), old = new Map((d.prices || []).map(x => [x.key, x]));
-    $('#adX', m.el).onclick = () => { if (JSON.stringify(read()) === JSON.stringify(start) || confirm('Закрыть без сохранения? Исправления пропадут.')) m.close(); };
+    $('#adX', m.el).onclick = () => { if ((JSON.stringify(read()) === JSON.stringify(start) && pick() === '') || confirm('Закрыть без сохранения? Исправления пропадут.')) m.close(); };
     $('#adPrAdd', m.el).onclick = () => { $('#adPrs', m.el).insertAdjacentHTML('beforeend', prow()); $('#adPrs', m.el).lastElementChild.querySelector('input').focus(); };
     m.el.addEventListener('click', async e => {
       if (e.target.closest('[data-prdel]')) { e.target.closest('.ad-pr').remove(); return; }
       const wa = e.target.closest('[data-wadd]'); if (wa) { $('#adPrs', m.el).insertAdjacentHTML('beforeend', prow({ brand: wa.dataset.wadd })); wa.remove(); const n = $('#adPrs', m.el).lastElementChild; n.scrollIntoView({ block: 'center' }); n.querySelector('[data-p="buy"]').focus({ preventScroll: true }); return; }
       const b = e.target.closest('[data-sv]'); if (!b) return;
+      const to = pick(); if (to === null) { $('#adErr', m.el).textContent = 'Такого клиента нет у этого агента. Выберите имя из списка.'; cli.focus(); return; }
       const now = read(), out = {}; let dossier = null;
       for (const [k, v] of Object.entries(now)) {
         if (JSON.stringify(v) === JSON.stringify(start[k])) continue;
-        if (k === 'dossier') dossier = v; else if (k === 'order.made') out[k] = v === '1' ? true : v === '0' ? false : null;
+        if (k === 'dossier') dossier = to ? null : v; else if (k === 'order.made') out[k] = v === '1' ? true : v === '0' ? false : null;
         else if (k === 'problems' || k === 'requests') out[k] = v.split('\n').map(x => x.trim()).filter(Boolean);
         else if (k === 'prices') out[k] = v.map(x => ({ ...(old.get(x.key) || {}), ...x, ours: x.ours === '1', buy: x.buy === '' ? null : +x.buy, sell: x.sell === '' ? null : +x.sell }));
         else out[k] = v;
       }
       const bs = m.el.querySelectorAll('.ad-save button'), go = b.dataset.sv === '1'; bs.forEach(x => { x.disabled = true; }); $('#adErr', m.el).textContent = '';
-      let saved = false, learned = [];
+      let saved = false, learned = [], mv = null; const txt = b.textContent; if (to) b.textContent = 'Переношу…';
       try {
-        if (Object.keys(out).length || dossier != null) { learned = (await AD.save(r.id, out, dossier)).learned || []; saved = true; }
+        if (Object.keys(out).length || dossier != null || to) { const j = await AD.save(r.id, out, dossier, to); learned = j.learned || []; mv = j.moved || null; saved = true; }
         if (go && !ok) await AD.decide(r.id, true);
-        m.close(); toast(ok ? (saved ? 'Исправлено — в базе тоже' : 'Изменений нет') : go ? 'Подтверждено — сведения и цены в базе' : (saved ? 'Исправлено, отчёт ждёт подтверждения' : 'Изменений нет')); if (learned.length) setTimeout(() => toast('Помощник запомнил: ' + learned.map(w => `${w.wrong} → ${w.good}`).join(', ')), 2600); await after();
-      } catch (x) { bs.forEach(y => { y.disabled = false; }); $('#adErr', m.el).textContent = `${saved ? 'Исправления сохранены, но подтвердить не удалось' : 'Не сохранено'}: ${x.message || x}`; }
+        m.close(); toast(mv ? `Отчёт перенесён: ${mv.to}` : ok ? (saved ? 'Исправлено — в базе тоже' : 'Изменений нет') : go ? 'Подтверждено — сведения и цены в базе' : (saved ? 'Исправлено, отчёт ждёт подтверждения' : 'Изменений нет')); if (learned.length) setTimeout(() => toast('Помощник запомнил: ' + learned.map(w => `${w.wrong} → ${w.good}`).join(', ')), 2600); await after(); if (mv) AD.movedNote(mv);
+      } catch (x) { bs.forEach(y => { y.disabled = false; }); b.textContent = txt; $('#adErr', m.el).textContent = `${saved ? 'Исправления сохранены, но подтвердить не удалось' : 'Не сохранено'}: ${x.message || x}`; }
     });
   },
   DAY: { active: 'идёт', review: 'агент ещё не подтвердил', auto: 'закрыт без подтверждения агента', done: 'агент подтвердил' },

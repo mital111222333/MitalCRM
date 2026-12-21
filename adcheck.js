@@ -34,7 +34,7 @@ const ADC = {
 
     // «Marg'ilon Boburjon Yangi Bog emas…» in a correction: the report belongs to another client
     const cl = client.replace(/[ʻʼ’`‘]/g, "'").toLowerCase(), wrong = lines.find(l => { const s = l.replace(/[ʻʼ’`‘]/g, "'").toLowerCase(), i = s.indexOf(cl); return cl && /tuzatish/.test(s) && i >= 0 && /^\s*(?:ga|ni|da|dan)?\s*(?:emas|не\s)/.test(s.slice(i + cl.length)); });
-    if (wrong) add('client', `Агент сказал, что это отчёт не про «${client}»: «${ADC.cut(wrong.replace(/^\[[^\]]*\]\s*/, ''), 150)}»`);
+    if (wrong && !d.owner_edit?.client) add('client', `Агент сказал, что это отчёт не про «${client}»: «${ADC.cut(wrong.replace(/^\[[^\]]*\]\s*/, ''), 150)}»`);
 
     // a rival named by the agent but absent from the table (and from the promotions)
     const have = new Set([...rows.map(p => p.brand), ...(d.others || []).map(c => c && c.competitor)].map(low)), none = /Raqobatchi moyi ko'rinmadi/.test(lines.join('\n').replace(/[ʻʼ’`‘]/g, "'"));
