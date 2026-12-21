@@ -57,6 +57,27 @@ const AD = {
     const r = await fetch(`${sb.supabaseUrl || 'https://oxchgcfyzszemqlvdjjr.supabase.co'}/functions/v1/team-bot?act=vedit`, { method: 'POST', headers: { Authorization: 'Bearer ' + session.access_token, 'Content-Type': 'application/json' }, body: JSON.stringify({ id, data, ...(dossier == null ? {} : { dossier }) }) });
     const j = await r.json().catch(() => ({})); AD.stale(); if (!r.ok || !j.ok) throw new Error(j.error || 'сервер не ответил'); return j;
   },
+  // ── 21.12 «Что выучил помощник»: the spellings he took from the corrections (team_words; team-bot learn.ts); wrong ones are removed here ──
+  async learnt() {
+    const sb = AD.sb(), { data: { session } } = await sb.auth.getSession(), me = session?.user?.id;
+    const load = async () => { const { data, error } = await sb.from('team_words').select('id,kind,wrong,good,client,created_at').eq('owner_id', me).order('id', { ascending: false }).limit(200); if (error) throw error; return data || []; };
+    let list = await load();
+    const m = modal(`<h3>Что выучил помощник</h3><p class="mut">Когда вы исправляете марку или класс масла в отчёте, помощник запоминает это и дальше пишет правильно в отчётах всех ваших агентов. Если он запомнил лишнее, уберите строку.</p><div id="adWl"></div>
+      <h4>Добавить самому</h4><div class="ad-wa"><label>Он пишет<input id="adWw" maxlength="80" placeholder="Cortex"></label><label>Правильно<input id="adWg" maxlength="80" placeholder="Kortex"></label><button class="btn" type="button" id="adWadd">Запомнить</button></div>
+      <p class="neg" id="adErr" role="alert"></p><div class="bar"><span class="spacer"></span><button class="btn gray" id="adX" type="button">Закрыть</button></div>`);
+    m.el.classList.add('ad-modal', 'ad-wm'); $('#adX', m.el).onclick = m.close;
+    const draw = () => { $('#adWl', m.el).innerHTML = list.map(w => `<div class="ad-w"><div><s>${esc(w.wrong)}</s> → <b>${esc(w.good)}</b><small>${w.kind === 'hint' ? 'подсказка: решает по голосу агента' : 'исправляет всегда'}${w.client ? ' · из отчёта ' + esc(w.client) : ''} · ${UI.dateRu(String(w.created_at).slice(0, 10))}</small></div><button class="btn gray" type="button" data-wdel="${w.id}" aria-label="Убрать ${esc(w.wrong)}">Убрать</button></div>`).join('') || '<p class="mut">Пока пусто. Исправьте марку в любом отчёте, и она появится здесь.</p>'; };
+    const act = async (b, fn) => { b.disabled = true; $('#adErr', m.el).textContent = ''; try { await fn(); list = await load(); draw(); } catch (e) { $('#adErr', m.el).textContent = 'Не удалось: ' + (e.message || e); } b.disabled = false; };
+    const run = async q => { const { error } = await q; if (error) throw error; };
+    m.el.addEventListener('click', e => {
+      const d = e.target.closest('[data-wdel]'); if (d) return act(d, () => run(sb.from('team_words').delete().eq('id', +d.dataset.wdel)));
+      if (e.target.id !== 'adWadd') return;
+      const W = $('#adWw', m.el), G = $('#adWg', m.el), wrong = W.value.trim().replace(/\s+/g, ' '), good = G.value.trim().replace(/\s+/g, ' ');
+      if (wrong.length < 3 || good.length < 2 || wrong.toLowerCase() === good.toLowerCase()) { $('#adErr', m.el).textContent = 'Напишите оба слова: как он пишет (от 3 букв) и как правильно.'; return; }
+      act(e.target, async () => { for (const x of list.filter(w => [wrong, good].some(y => y.toLowerCase() === w.wrong.toLowerCase()))) await run(sb.from('team_words').delete().eq('id', x.id)); await run(sb.from('team_words').insert({ kind: 'word', wrong, good })); W.value = G.value = ''; W.focus(); });
+    });
+    draw();
+  },
   // the current price of every oil of every shop: the newest day wins; a price not told that day stays from before; «was» — the last change
   current(rows) {
     const by = new Map();
@@ -154,11 +175,11 @@ const AD = {
         else out[k] = v;
       }
       const bs = m.el.querySelectorAll('.ad-save button'), go = b.dataset.sv === '1'; bs.forEach(x => { x.disabled = true; }); $('#adErr', m.el).textContent = '';
-      let saved = false;
+      let saved = false, learned = [];
       try {
-        if (Object.keys(out).length || dossier != null) { await AD.save(r.id, out, dossier); saved = true; }
+        if (Object.keys(out).length || dossier != null) { learned = (await AD.save(r.id, out, dossier)).learned || []; saved = true; }
         if (go && !ok) await AD.decide(r.id, true);
-        m.close(); toast(ok ? (saved ? 'Исправлено — в базе тоже' : 'Изменений нет') : go ? 'Подтверждено — сведения и цены в базе' : saved ? 'Исправлено, отчёт ждёт подтверждения' : 'Изменений нет'); await after();
+        m.close(); toast(ok ? (saved ? 'Исправлено — в базе тоже' : 'Изменений нет') : go ? 'Подтверждено — сведения и цены в базе' : (saved ? 'Исправлено, отчёт ждёт подтверждения' : 'Изменений нет')); if (learned.length) setTimeout(() => toast('Помощник запомнил: ' + learned.map(w => `${w.wrong} → ${w.good}`).join(', ')), 2600); await after();
       } catch (x) { bs.forEach(y => { y.disabled = false; }); $('#adErr', m.el).textContent = `${saved ? 'Исправления сохранены, но подтвердить не удалось' : 'Не сохранено'}: ${x.message || x}`; }
     });
   },
@@ -185,7 +206,7 @@ window.AD = AD;
 window.EXT_PAGES.agentday = async el => {
   AD.css();
   const P = AD.params(); if (P.d) AD.st.tab = 'days'; else if (P.t === 'old') AD.st.tab = 'old'; else if (P.v) { AD.st.tab = 'ok'; AD.st.agent = ''; }
-  el.innerHTML = `<div class="kb ad"><div class="page-head"><div><h2>Отчёты агентов</h2><div class="sub" id="adSub">Загрузка…</div></div><div class="actions"><button class="btn gray" id="adXl" type="button">⬇ Excel</button><button class="btn gray" id="adRe" type="button">Обновить</button></div></div>
+  el.innerHTML = `<div class="kb ad"><div class="page-head"><div><h2>Отчёты агентов</h2><div class="sub" id="adSub">Загрузка…</div></div><div class="actions"><button class="btn gray" id="adWo" type="button">Что выучил помощник</button><button class="btn gray" id="adXl" type="button">⬇ Excel</button><button class="btn gray" id="adRe" type="button">Обновить</button></div></div>
     <div id="adMsg"></div><div id="adBar"></div><div id="adBody"><div class="soon">Загрузка…</div></div></div>`;
   const root = $('.ad', el), body = $('#adBody', root), S = AD.st;
   const mine = l => l.filter(r => !S.agent || r.agent === S.agent);
@@ -232,6 +253,7 @@ window.EXT_PAGES.agentday = async el => {
       t.disabled = true; let good = 0; for (const r of l) { try { await AD.decide(r.id, true); good++; } catch { /* counted below */ } }
       toast(`Подтверждено: ${good}${good < l.length ? `, не удалось: ${l.length - good}` : ''}`); draw(); return;
     }
+    if (t.id === 'adWo') { t.disabled = true; try { await AD.learnt(); } catch (e) { toast('Не удалось открыть: ' + (e.message || e)); } t.disabled = false; return; }
     if (t.id === 'adRe') { t.disabled = true; await reload(); t.disabled = false; return; }
     if (t.id === 'adSql') { try { await navigator.clipboard.writeText(await (await fetch(AD.SQL, { cache: 'no-cache' })).text()); toast('SQL скопирован — вставьте в SQL Editor и нажмите Run'); } catch { toast('Не удалось скопировать: файл ' + AD.SQL); } return; }
     if (t.id === 'adXl') UI.csv(`Цены в магазинах ${AD.ago(0)}.xlsx`, [['Масло', 'Фасовка', 'Магазин', 'Регион', 'Агент', 'Дата', 'Закупка', 'Валюта', 'Продажа', 'Валюта продажи', 'За', 'Наценка, %', 'Наше против него, %', 'Поставщик', 'Условия', 'Остаток'],
@@ -257,7 +279,9 @@ AD.css = () => {
 .ad-tag{margin-left:auto;font-size:12px;font-weight:600;color:var(--st-good-text);background:var(--st-good-bg);border-radius:999px;padding:3px 10px}
 .modal.ad-modal{width:min(960px,96vw);max-width:96vw}.ad-modal h4{margin:18px 0 8px;font-size:15px}.ad-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px 12px}.ad-form .w{grid-column:1/-1}.ad-modal textarea,.ad-modal input,.ad-modal select{width:100%;min-width:0;box-sizing:border-box;font-size:14px}.ad-modal textarea{resize:vertical;line-height:1.45}
 .ad-pr{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px 10px;align-items:end;padding:10px;border:1px solid var(--line);border-radius:12px;margin-bottom:8px}.ad-pr label{display:grid;gap:4px;font-size:12px;color:var(--text-2);font-weight:600}.ad-pr label>span{display:grid;grid-template-columns:minmax(0,1fr) 68px;gap:4px}
-.modal.ad-modal{padding-bottom:0}.ad-save{position:sticky;bottom:0;z-index:2;margin-top:14px;padding:12px 0 calc(16px + env(safe-area-inset-bottom));background:var(--card)}
+.modal.ad-modal{padding-bottom:0}.modal.ad-wm{width:min(640px,96vw);padding-bottom:22px}.ad-w{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}.ad-w s{color:var(--text-2)}.ad-w small{display:block;margin-top:3px;font-size:12px;color:var(--text-2)}
+.ad-wa{display:grid;grid-template-columns:1fr 1fr auto;gap:10px;align-items:end}.ad-wa label{display:grid;gap:4px;font-size:12px;color:var(--text-2);font-weight:600}@media (max-width:640px){.ad-wa{grid-template-columns:1fr 1fr}.ad-wa .btn{grid-column:1/-1}}
+.ad-save{position:sticky;bottom:0;z-index:2;margin-top:14px;padding:12px 0 calc(16px + env(safe-area-inset-bottom));background:var(--card)}
 @media (max-width:640px){.ad-pr{grid-template-columns:1fr 1fr}}
 .ad-c{margin-bottom:12px;scroll-margin-top:70px}.ad-h{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;margin-bottom:8px}.ad-h h4{margin:0;font-size:16px}
 .ad h5,.ad-tw+h5,#kbPr h5{margin:10px 0 4px;font-size:13px;color:var(--text-2)}
