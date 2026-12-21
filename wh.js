@@ -106,37 +106,53 @@ EXT_PAGES.wh = async el => {
 };
 
 // ---------- stock matrix ----------
-let whStockState = { q: '', brand: '', type: '', status: '', zero: false };
+let whStockState = { q: '', brand: '', type: '', status: '', mv: '', wh: '', zero: false };
 EXT_PAGES.whstock = async el => {
   const [st, low] = await Promise.all([whApi('/api/wh/stock'), whApi('/api/wh/low')]);
   const latest = whLatest(st), body = whShell(el, 'whstock', latest ? `Данные на ${UI.dateRu(latest)}${whNewest(st)}` : 'Нет загруженных остатков');
   if (!latest) return whEmpty(body, st);
   const stat = new Map(low.items.map(i => [i.art, i])), uniq = k => [...new Set(st.items.map(i => i[k]).filter(Boolean))].sort();
-  const S = whStockState;
-  body.innerHTML = `<div class="bar"><input type="search" id="q" placeholder="Поиск по названию или артикулу" style="flex:1;min-width:200px" value="${esc(S.q)}">
+  const S = whStockState, withData = st.warehouses.filter(w => w.upload);
+  if (!withData.some(w => w.name === S.wh)) S.wh = '';
+  const ups = CRMLocal.engine.getState().wh.uploads || [], flow = Object.fromEntries(withData.map(w => [w.name, WHP.flow(ups, w.name)]));
+  body.innerHTML = `<div class="kpis" id="whSum"></div>
+    <div class="bar"><input type="search" id="q" placeholder="Поиск по названию или артикулу" style="flex:1;min-width:200px" value="${esc(S.q)}">
     <select id="brand"><option value="">Все бренды</option>${uniq('brand').map(b => `<option ${b === S.brand ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select>
     <select id="type"><option value="">Все типы</option>${uniq('type').map(b => `<option ${b === S.type ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select>
     <select id="stt"><option value="">Любой статус</option>${Object.entries(WH_STATUS).map(([k, v]) => `<option value="${k}" ${k === S.status ? 'selected' : ''}>${v[2]}</option>`).join('')}</select>
+    <select id="mv" aria-label="Продажи"><option value="">Любые продажи</option>${Object.entries(WHP.MOVES).map(([k, v]) => `<option value="${k}" ${k === S.mv ? 'selected' : ''}>${v}</option>`).join('')}</select>
     <label class="chk"><input type="checkbox" id="zero" ${S.zero ? 'checked' : ''}> Показать без остатка</label><button class="btn gray" id="csv">Скачать CSV</button></div>
-    <div class="scroll"><table id="mx"></table></div><p class="mut" style="margin:10px 2px">Жёлтая метка — остаток не больше порога («мало», сейчас ≤ ${st.settings.low} шт.; порог меняется на вкладке «Что заканчивается» или у каждого товара отдельно). Под числом — резерв.</p>`;
+    <div class="scroll"><table id="mx"></table></div><p class="mut" style="margin:10px 2px">Жёлтая метка — остаток не больше порога («мало», сейчас ≤ ${st.settings.low} шт.; порог меняется на вкладке «Что заканчивается» или у каждого товара отдельно). Под числом — резерв.<br>Сумма — весь товар на складе вместе с резервом × цена по прайсу, без скидок (MITANOL от ${UI.dateRu(WHP.DATES.MITANOL)}, остальные бренды от ${UI.dateRu(WHP.DATES['LIMAN OIL'])}). «Не продаётся» — остаток склада не уменьшался; недавний приход (меньше 30 дней) сюда не попадает.</p>`;
   let list = [];
   const draw = () => {
-    S.q = $('#q', body).value; S.brand = $('#brand', body).value; S.type = $('#type', body).value; S.status = $('#stt', body).value; S.zero = $('#zero', body).checked;
+    S.q = $('#q', body).value; S.brand = $('#brand', body).value; S.type = $('#type', body).value; S.status = $('#stt', body).value; S.mv = $('#mv', body).value; S.zero = $('#zero', body).checked;
     const q = S.q.toLowerCase();
-    list = st.items.filter(i => (!q || (i.name + i.art).toLowerCase().includes(q)) && (!S.brand || i.brand === S.brand) && (!S.type || i.type === S.type) && (S.zero || i.sum.total > 0 || stat.get(i.art)?.status === 'out') && (!S.status || stat.get(i.art)?.status === S.status));
-    $('#mx', body).innerHTML = `<thead><tr><th>Товар</th>${st.warehouses.map(w => `<th class="n">${esc(w.name)}<br><small>${w.upload ? UI.dateRu(w.upload.taken_at) + (whTime(w.upload) ? ' ' + whTime(w.upload) : '') : 'нет данных'}</small></th>`).join('')}<th class="n">Всего доступно</th><th>Статус</th></tr></thead><tbody>${list.length ? list.map((i, k) => {
+    // the filters without the branch: the three sums on top always show every branch; a cell counts when it fits the «Продажи» filter
+    const fits = (i, w) => (i.cells[w.name]?.total || 0) > 0 && WHP.is(flow[w.name].get(i.art), S.mv);
+    const base = st.items.filter(i => (!q || (i.name + i.art).toLowerCase().includes(q)) && (!S.brand || i.brand === S.brand) && (!S.type || i.type === S.type) && (!S.status || stat.get(i.art)?.status === S.status));
+    const sumOf = whs => { const r = { usd: 0, pcs: 0, pos: 0, noPrice: 0 }; for (const i of base) { const n = whs.reduce((a, w) => a + (fits(i, w) ? i.cells[w.name].total : 0), 0), p = WHP.of(i.art); if (!n) continue; r.pos++; r.pcs += n; if (p === null) r.noPrice++; else r.usd += n * p; } return r; };
+    const filtered = q || S.brand || S.type || S.status || S.mv;
+    const tile = (key, label, whs) => { const r = sumOf(whs), on = S.wh === key; return `<button type="button" class="tile" data-wh="${esc(key)}" aria-pressed="${on}" style="text-align:left;cursor:pointer;${on ? 'border-color:var(--brand);box-shadow:0 0 0 2px var(--brand-100)' : ''}"><div class="tl">${esc(label)}</div><div class="tv">${WHP.usd(r.usd)}</div><div class="ts">${UI.fmt0(r.pcs)} шт. · ${r.pos} поз.${r.noPrice ? ` · без цены: ${r.noPrice}` : ''}</div></button>`; };
+    $('#whSum', body).innerHTML = tile('', filtered ? 'Все склады · по фильтру' : 'Все склады', withData) + withData.map(w => tile(w.name, w.name, [w])).join('');
+    body.querySelectorAll('[data-wh]').forEach(b => b.onclick = () => { S.wh = b.dataset.wh; draw(); });
+    const shown = S.wh ? withData.filter(w => w.name === S.wh) : st.warehouses;
+    list = base.map(i => { const p = WHP.of(i.art), n = shown.reduce((a, w) => a + (w.upload && fits(i, w) ? i.cells[w.name].total : 0), 0); return { ...i, price: p, pcs: n, usd: p === null ? null : n * p }; })
+      .filter(i => i.pcs > 0 || (!S.mv && (S.zero || stat.get(i.art)?.status === 'out')));
+    if (S.mv) list.sort((a, b) => (b.usd ?? -1) - (a.usd ?? -1)); // the most money lying idle first
+    const avail = i => shown.reduce((a, w) => a + (i.cells[w.name]?.available || 0), 0);
+    $('#mx', body).innerHTML = `<thead><tr><th>Товар</th>${shown.map(w => `<th class="n">${esc(w.name)}<br><small>${w.upload ? UI.dateRu(w.upload.taken_at) + (whTime(w.upload) ? ' ' + whTime(w.upload) : '') : 'нет данных'}</small></th>`).join('')}<th class="n">Всего доступно</th><th class="n">Цена, $</th><th class="n">Сумма, $</th><th>Статус</th></tr></thead><tbody>${list.length ? list.map((i, k) => {
       const s = stat.get(i.art), min = i.min ?? st.settings.low;
-      return `<tr class="row" data-k="${k}"><td>${esc(i.name)}<br><small>${esc(i.art)} · ${esc(i.brand)}${i.type ? ' · ' + esc(i.type) : ''}</small></td>${st.warehouses.map(w => {
+      return `<tr class="row" data-k="${k}"><td>${esc(i.name)}<br><small>${esc(i.art)} · ${esc(i.brand)}${i.type ? ' · ' + esc(i.type) : ''}</small></td>${shown.map(w => {
         const c = i.cells[w.name]; if (!c) return `<td class="n mut">${w.upload ? '0' : '—'}</td>`;
         if (c.total === 0) return '<td class="n mut">0</td>';
         const cls = c.available <= 0 ? 'crit' : c.available <= min ? 'warn' : '';
-        return `<td class="n">${cls ? UI.pill(cls, UI.fmt0(c.available), c.available <= 0 ? '⊘' : '▼') : UI.fmt0(c.available)}${c.reserved ? `<br><small>резерв ${UI.fmt0(c.reserved)}</small>` : ''}${c.transit ? `<br><small>в пути ${UI.fmt0(c.transit)}</small>` : ''}</td>`;
-      }).join('')}<td class="n"><b>${UI.fmt0(i.sum.available)}</b></td><td>${s ? whPill(s.status) : '<span class="mut">нет в наличии</span>'}</td></tr>`;
-    }).join('') : `<tr><td colspan="${st.warehouses.length + 3}" class="empty">Ничего не найдено. Измените фильтры.</td></tr>`}</tbody>`;
+        return `<td class="n"${S.mv && !fits(i, w) ? ' style="opacity:.45"' : ''}>${cls ? UI.pill(cls, UI.fmt0(c.available), c.available <= 0 ? '⊘' : '▼') : UI.fmt0(c.available)}${c.reserved ? `<br><small>резерв ${UI.fmt0(c.reserved)}</small>` : ''}${c.transit ? `<br><small>в пути ${UI.fmt0(c.transit)}</small>` : ''}${S.mv ? `<br><small>${WHP.note(flow[w.name]?.get(i.art))}</small>` : ''}</td>`;
+      }).join('')}<td class="n"><b>${UI.fmt0(avail(i))}</b></td><td class="n">${i.price === null ? '<span class="mut">нет цены</span>' : UI.fmt0(i.price)}</td><td class="n">${i.usd === null ? '<span class="mut">—</span>' : `<b>${UI.fmt0(Math.round(i.usd))}</b>`}</td><td>${s ? whPill(s.status) : '<span class="mut">нет в наличии</span>'}</td></tr>`;
+    }).join('') : `<tr><td colspan="${shown.length + 5}" class="empty">Ничего не найдено. Измените фильтры.</td></tr>`}</tbody>`;
     body.querySelectorAll('tr[data-k]').forEach(tr => tr.onclick = () => { const i = list[+tr.dataset.k]; whProductModal(i.art, i.name, () => route()); });
   };
-  ['q', 'brand', 'type', 'stt', 'zero'].forEach(id => $('#' + id, body).addEventListener('input', draw));
-  $('#csv', body).onclick = () => UI.csv(`stock_${latest}.csv`, [['Товар', 'Артикул', 'Бренд', 'Тип', ...st.warehouses.flatMap(w => [w.name + ' — доступно', w.name + ' — резерв']), 'Всего доступно'], ...list.map(i => [i.name, i.art, i.brand, i.type, ...st.warehouses.flatMap(w => [i.cells[w.name]?.available ?? '', i.cells[w.name]?.reserved ?? '']), i.sum.available])]);
+  ['q', 'brand', 'type', 'stt', 'mv', 'zero'].forEach(id => $('#' + id, body).addEventListener('input', draw));
+  $('#csv', body).onclick = () => UI.csv(`stock_${latest}.csv`, [['Товар', 'Артикул', 'Бренд', 'Тип', ...st.warehouses.flatMap(w => [w.name + ' — доступно', w.name + ' — резерв']), 'Всего доступно', 'Цена по прайсу, $', 'Сумма, $'], ...list.map(i => [i.name, i.art, i.brand, i.type, ...st.warehouses.flatMap(w => [i.cells[w.name]?.available ?? '', i.cells[w.name]?.reserved ?? '']), i.sum.available, i.price ?? '', i.usd === null ? '' : Math.round(i.usd * 100) / 100])]);
   draw();
 };
 
