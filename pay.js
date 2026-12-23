@@ -57,8 +57,8 @@ const PAY = {
     if (typeof DS === 'undefined') return null;
     const c = DS.cfg(), t0 = UI.localDate(Date.now()); let n = 0, seen = false;
     for (let t = Date.parse(from + 'T12:00:00'), e = Date.parse((end < t0 ? end : t0) + 'T12:00:00'); t <= e; t += 864e5) {
-      const d = UI.localDate(t), x = c.days[d]?.[name], st = DS.eff(d, name, x).st; if (x || c.abs[d]?.[name]) seen = true;
-      n += st === 'trip' ? 1 : DS.worked(st, x);
+      const d = UI.localDate(t), x = c.days[d]?.[name], { st, sun } = DS.eff(d, name, x); if (x || c.abs[d]?.[name]) seen = true;
+      n += st === 'trip' ? 1 : DS.worked(st, x, sun);
     }
     return seen ? n : null; // no record of this person at all — not in LINKO (courier, store keeper): days are set by hand
   },

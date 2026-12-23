@@ -52,6 +52,17 @@ test('the fine: LINKO before gpsFrom, GPS from it on', () => {
   assert.equal(DS.begin(DAY, 'A', x()).t, '08:40'); assert.equal(DS.begin(DAY, 'A', x()).warn, true);
 });
 
+test('Sunday is a day off: no fine, a worked Sunday stays a day at work, a mark by hand is stronger', () => {
+  const SU = '2026-12-20', MO = '2026-12-21', x = () => ({ first: '14:13', last: '14:13', plan: 3, done: 1 });
+  Object.assign(ext.disc, { start: '08:45', gpsFrom: '2026-12-19', abs: {}, free: {}, days: { '2026-12-13': { A: x() }, [SU]: { A: x(), B: { first: '', last: '', plan: 4, done: 0 } }, [MO]: { A: x() } } });
+  const c = DS.cell(SU, 'A'); assert.deepEqual([c.code, c.late, c.early, c.worked], ['В', 0, 0, 1]);
+  const b = DS.cell(SU, 'B'); assert.deepEqual([b.code, b.worked, b.auto], ['В', 0, false]);
+  assert.equal(DS.cell(MO, 'A').code, 'О328'); assert.equal(DS.late('2026-12-13', 'A', x()), 328); // a weekday; a Sunday of the period before stays as it was
+  const r = DS.sheet('2026-12').rows.find(v => v.agent === 'A'); assert.deepEqual([r.lateMin, r.worked, r.vac], [328, 2, 0]);
+  ext.disc.abs = { [SU]: { A: 'off' } }; assert.equal(DS.cell(SU, 'A').worked, 0); assert.equal(DS.sheet('2026-12').rows.find(v => v.agent === 'A').vac, 1);
+  ext.disc.abs = {};
+});
+
 test('today the car still at home: an early LINKO mark does not count', () => {
   const t0 = ctx.UI.localDate(Date.now()), x = { first: '08:40', gps: '-', plan: 5 };
   ext.disc.gpsFrom = '2026-11-25'; ext.disc.days[t0] = { A: x };

@@ -36,7 +36,7 @@ const TALK = {
       if (g.kind === 'late' || g.kind === 'route') {
         const c = DS.cfg(), start = DS.mins(c.start || '09:00'), log = Object.keys(c.days).filter(d => TALK.inRange(d, from, end)).map(d => ({ d, ...(c.days[d][agent] || {}), t: DS.begin(d, agent).t })).filter(x => x.first || x.plan);
         if (g.kind === 'late') {
-          const late = log.filter(x => x.t && DS.mins(x.t) > start);
+          const late = log.filter(x => x.t && DS.late(x.d, agent, c.days[x.d][agent], start) > 0); // a day off, sick… is not a lateness
           if (late.length) return { st: 'fail', txt: `опоздания: ${late.map(x => UI.dm(x.d) + ' ' + x.t).join(', ')}` };
           return { st: over ? 'done' : 'wait', txt: `пока без опозданий (дней в журнале: ${log.length})` };
         }

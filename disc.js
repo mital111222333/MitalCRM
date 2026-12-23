@@ -15,6 +15,8 @@
 // «halfbad» (полдня без причины, half of a невыход) are violations; sick / leave / trip / family / vac / off / other excuse the whole
 // day; «half» (полдня — отпросился) is half a working day without a fine; «free» — the agent works without the start time.
 // free[agent] — a permanent free schedule; skip[agent] — shown, but never fined nor counted (the owner himself, for example).
+// Sunday is a day off for everybody (from ext.disc.sunFrom): no lateness, no early leaving, no невыход. An agent who did work that Sunday
+// keeps it as a day at work (pay.js pays the fix by these days); a mark set by hand is stronger, «Выходной» by hand — not a day at work.
 // Auto-невыход: a day with planned visits and no report by ext.disc.autoAbs (no status, not Sunday) counts as невыход until a report comes.
 // The auto-loader (autolinko.gs discNotify_) reads the same rules from disc-rules.json and writes to the agents in Telegram.
 window.EXT_PAGES = window.EXT_PAGES || {};
@@ -33,12 +35,13 @@ const DS = {
   REQ: ['leave', 'half', 'sick', 'trip', 'family', 'other'],
   cfg() {
     const x = CRMLocal.ext(); const c = (x.disc ||= { start: '09:00', route: 90, days: {} });
-    if (c.fine == null) c.fine = 1000; if (c.end == null) c.end = '18:00'; if (c.autoAbs == null) c.autoAbs = '12:00'; if (c.notify == null) c.notify = true; if (c.gpsFrom == null) c.gpsFrom = '2026-12-19';
+    if (c.fine == null) c.fine = 1000; if (c.end == null) c.end = '18:00'; if (c.autoAbs == null) c.autoAbs = '12:00'; if (c.notify == null) c.notify = true; if (c.gpsFrom == null) c.gpsFrom = '2026-12-19'; if (c.sunFrom == null) c.sunFrom = '2026-12-16';
     c.abs ||= {}; c.free ||= {}; c.skip ||= {}; c.notes ||= {}; c.req ||= {}; c.mlog ||= {}; return c;
   },
   lateOf(first, start) { const m = DS.mins(first); return m === null ? 0 : Math.max(0, m - start); }, // whole minutes after the start
-  // the status of an agent's day: a mark of the manager, else the permanent free schedule, else '' (an ordinary working day)
-  status(day, agent) { const c = DS.cfg(); return c.abs[day]?.[agent] || (c.free[agent] ? 'free' : ''); },
+  sunday: day => !!DS.cfg().sunFrom && day >= DS.cfg().sunFrom && new Date(day + 'T12:00:00').getDay() === 0,
+  // the status of an agent's day: a mark of the manager, else Sunday — a day off, else the permanent free schedule, else '' (an ordinary working day)
+  status(day, agent) { const c = DS.cfg(); return c.abs[day]?.[agent] || (DS.sunday(day) ? 'off' : c.free[agent] ? 'free' : ''); },
   away: st => !!st && (DS.ST[st]?.k === 'bad' || DS.ST[st]?.k === 'ok'), // the agent did not work that day (absent or excused)
   half: st => st === 'half' || st === 'halfbad',
   lateFor(day, agent, first, start) { return DS.cfg().skip[agent] || DS.status(day, agent) ? 0 : DS.lateOf(first, start); }, // any status — no fine
@@ -114,8 +117,8 @@ const DS = {
     const t0 = UI.localDate(Date.now()); if (day > t0 || new Date(day + 'T12:00:00').getDay() === 0) return false;
     return day < t0 || DS.nowMin() >= DS.mins(c.autoAbs);
   },
-  // the effective status of the day: { st, auto }
-  eff(day, agent, x = DS.cfg().days[day]?.[agent]) { const st = DS.status(day, agent); return st ? { st, auto: false } : DS.autoAbsent(day, agent, x) ? { st: 'absent', auto: true } : { st: '', auto: false }; },
+  // the effective status of the day: { st, auto, sun: a day off only because it is Sunday }
+  eff(day, agent, x = DS.cfg().days[day]?.[agent]) { const st = DS.status(day, agent); return st ? { st, auto: false, sun: DS.sunday(day) && !DS.cfg().abs[day]?.[agent] } : DS.autoAbsent(day, agent, x) ? { st: 'absent', auto: true } : { st: '', auto: false }; },
   // minutes the last report was before the end of the working day (0 — not early, no end time, any status but free, the day not over)
   earlyMin(day, agent, x) {
     const c = DS.cfg(), end = DS.mins(c.end); if (end === null || c.skip[agent] || !x?.last || (DS.status(day, agent) && DS.status(day, agent) !== 'free')) return 0;
@@ -123,7 +126,7 @@ const DS = {
     return Math.max(0, end - DS.mins(x.last));
   },
   // how much of a working day the agent worked: full day 1, half 0.5, away 0
-  worked(st, x) { if (DS.away(st)) return 0; if (DS.half(st)) return 0.5; return x?.first ? 1 : 0; },
+  worked(st, x, sun = false) { if (sun) return x?.first ? 1 : 0; if (DS.away(st)) return 0; if (DS.half(st)) return 0.5; return x?.first ? 1 : 0; },
 
   setStatus(agent, from, to, st, note = '') {
     const c = DS.cfg(); let n = 0;
@@ -188,10 +191,10 @@ const DS = {
     const names = [...new Set([...per.map(r => r.agent), ...days.flatMap(d => [...Object.keys(c.days[d] || {}), ...Object.keys(c.abs[d] || {})])])].sort((a, b) => a.localeCompare(b));
     const rows = names.map(a => {
       const skip = !!c.skip[a];
-      const all = days.map(d => { const x = c.days[d]?.[a]; const e = DS.eff(d, a, x); return { day: d, ...(x || {}), st: e.st, auto: e.auto }; }).filter(x => x.first || x.plan || DS.away(x.st) || DS.half(x.st));
+      const all = days.map(d => { const x = c.days[d]?.[a]; const e = DS.eff(d, a, x); return { day: d, ...(x || {}), st: e.st, auto: e.auto, sun: e.sun }; }).filter(x => x.first || x.plan || DS.away(x.st) || DS.half(x.st));
       // a day off / sick / absent is not a working day: no lateness, no «day without visits»; half a day — works, but without the start time
       const log = all.filter(x => !DS.away(x.st)), away = {};
-      for (const x of all) if (x.st && x.st !== 'free' && x.st !== 'absent' && x.st !== 'halfbad') away[x.st] = (away[x.st] || 0) + 1;
+      for (const x of all) if (x.st && !x.sun && x.st !== 'free' && x.st !== 'absent' && x.st !== 'halfbad') away[x.st] = (away[x.st] || 0) + 1;
       const absent = skip ? 0 : all.reduce((n, x) => n + (x.st === 'absent' ? 1 : x.st === 'halfbad' ? 0.5 : 0), 0), auto = skip ? 0 : all.filter(x => x.auto).length;
       const started = log.map(x => ({ ...x, t: DS.begin(x.day, a, x).t })).filter(x => x.t), late = skip ? [] : started.filter(x => !x.st && DS.mins(x.t) > start), idle = skip ? [] : log.filter(x => x.plan > 0 && !x.first && !x.st);
       const early = skip ? [] : log.filter(x => DS.earlyMin(x.day, a, x) > 0), earlyMin = early.reduce((n, x) => n + DS.earlyMin(x.day, a, x), 0);
@@ -200,7 +203,7 @@ const DS = {
       const route = plan ? done / plan : null, avgFirst = started.length ? Math.round(started.reduce((s2, x) => s2 + DS.mins(x.t), 0) / started.length) : null;
       const lateMin = late.reduce((s2, x) => s2 + DS.lateOf(x.t, start), 0), fine = lateMin * (Number(c.fine) || 0);
       const marks = skip ? 0 : (late.length ? 1 : 0) + (route !== null && route < target ? 1 : 0) + (noWhy.length && noWhy.length / myRej.length > 0.2 ? 1 : 0) + (idle.length ? 1 : 0) + (absent ? 1 : 0) + (early.length ? 1 : 0);
-      const worked = all.reduce((n, x) => n + DS.worked(x.st, x), 0);
+      const worked = all.reduce((n, x) => n + DS.worked(x.st, x, x.sun), 0);
       return { agent: a, skip, logged: log.length, late: late.length, lateMin, fine, avgFirst, idle: idle.length, absent, auto, away, early: early.length, earlyMin, worked, free: !!c.free[a], plan, done, route, rej: myRej.length, noWhy: noWhy.length, outside: LX.n(p.no_plan_count), marks, log };
     }).sort((x, y) => x.skip - y.skip || y.marks - x.marks || y.late - x.late || (x.route ?? 1) - (y.route ?? 1));
     return { from, to, days, rows, start, target, startTxt: c.start || '09:00', rate: Number(c.fine) || 0 };
@@ -213,13 +216,13 @@ const DS = {
     const c = DS.cfg(), x = c.days[day]?.[agent], e = DS.eff(day, agent, x), t0 = UI.localDate(Date.now()), note = c.notes[day]?.[agent] || '';
     const b = DS.begin(day, agent, x), late = DS.late(day, agent, x), early = x ? DS.earlyMin(day, agent, x) : 0;
     let code = '', tone = 'mut'; const tip = [];
-    if (e.st && e.st !== 'free') { code = DS.ST[e.st].s + (e.auto ? '*' : ''); tone = e.st === 'absent' || e.st === 'halfbad' ? 'neg' : 'st'; tip.push(DS.ST[e.st].t + (e.auto ? ` (авто: нет отчёта до ${c.autoAbs})` : '')); if (x?.first) tip.push('первый отчёт ' + x.first); }
+    if (e.st && e.st !== 'free') { code = DS.ST[e.st].s + (e.auto ? '*' : ''); tone = e.st === 'absent' || e.st === 'halfbad' ? 'neg' : 'st'; tip.push((e.sun ? 'Воскресенье — выходной' : DS.ST[e.st].t) + (e.auto ? ` (авто: нет отчёта до ${c.autoAbs})` : '')); if (x?.first) tip.push('первый отчёт ' + x.first + (e.sun ? ', день засчитан в явку' : '')); }
     else if (b.t) { code = late ? 'О' + late : early ? 'Я↓' : 'Я'; tone = late ? 'neg' : early ? 'warn' : 'pos'; tip.push((b.src === 'gps' ? 'выехал по GPS в ' : 'первый отчёт ') + b.t + (late ? `, опоздание ${late} мин` : '') + (b.warn ? ' (GPS за день нет)' : '')); if (b.src === 'gps') tip.push(x.first ? 'первый отчёт ' + x.first : 'отчёта в LINKO нет'); if (x.last) tip.push('последний ' + x.last + (early ? `, раньше на ${early} мин` : '')); if (e.st === 'free') tip.push('свободный график'); }
     else if (x?.plan && day <= t0) { code = day < t0 ? 'нет' : '…'; tone = day < t0 ? 'neg' : 'mut'; tip.push('визиты в плане, отчёта нет'); }
     else code = day > t0 ? '' : '·';
     if (x?.plan) tip.push(`визитов ${x.done || 0}/${x.plan}`);
     if (note) tip.push('причина: ' + note);
-    return { code, tone, tip: tip.join(' · '), note, t: b.t, warn: b.warn, late, early, st: e.st, auto: e.auto, worked: DS.worked(e.st, x) };
+    return { code, tone, tip: tip.join(' · '), note, t: b.t, warn: b.warn, late, early, st: e.st, auto: e.auto, sun: !!e.sun, worked: DS.worked(e.st, x, e.sun) };
   },
   // the work period: from the 16th of a month to the 15th of the next one; its key is the month of the 16th ('2026-11' = 16.11–15.12)
   P0: 16,
@@ -235,7 +238,7 @@ const DS = {
     const c = DS.cfg(), days = DS.periodDays(month);
     const names = [...new Set(days.flatMap(d => [...Object.keys(c.days[d] || {}), ...Object.keys(c.abs[d] || {})]))].sort((a, b) => a.localeCompare(b));
     const rows = names.map(a => {
-      const cells = days.map(d => DS.cell(d, a)), skip = !!c.skip[a], cnt = st => cells.filter(x => x.st === st).length;
+      const cells = days.map(d => DS.cell(d, a)), skip = !!c.skip[a], cnt = st => cells.filter(x => x.st === st && !x.sun).length; // an ordinary Sunday is not an absence
       return { agent: a, skip, cells, worked: cells.reduce((s, x) => s + x.worked, 0), late: skip ? 0 : cells.filter(x => x.late).length, lateMin: skip ? 0 : cells.reduce((s, x) => s + x.late, 0),
         early: skip ? 0 : cells.filter(x => x.early).length, absent: skip ? 0 : cnt('absent') + cnt('halfbad') / 2, sick: cnt('sick'), trip: cnt('trip'), vac: cnt('vac') + cnt('off'),
         other: cnt('leave') + cnt('family') + cnt('other'), half: cnt('half') };
@@ -345,7 +348,7 @@ DS.stName = st => DS.ST[st]?.t || '';
 DS.sum = v => UI.fmt0(v) + ' сум';
 DS.half1 = v => (v % 1 ? String(v).replace('.', ',') : UI.fmt0(v));
 DS.tellMark = (a, from, to, st, note) => DS.tell(a, st ? `📋 Отметка в табеле: ${DS.period(from, to)} — ${DS.stName(st)}${note ? '\nПричина: ' + note : ''}` : `📋 Отметка в табеле снята: ${DS.period(from, to)}`);
-DS.stOptions = (cur, free) => `<option value="">${free ? 'Свободный график' : 'Работает'}</option>${Object.entries(DS.ST).map(([k, v]) => `<option value="${k}" ${cur === k ? 'selected' : ''}>${v.t}</option>`).join('')}`;
+DS.stOptions = (cur, free, sun) => `<option value="">${sun ? 'Воскресенье — выходной' : free ? 'Свободный график' : 'Работает'}</option>${Object.entries(DS.ST).map(([k, v]) => `<option value="${k}" ${cur === k ? 'selected' : ''}>${v.t}</option>`).join('')}`;
 DS.skipTag = a => (DS.cfg().skip[a] ? ' <small class="pill">без учёта</small>' : '');
 
 // one day of one agent: what happened and the mark (opened from «Сегодня» and from the sheet)
@@ -358,8 +361,8 @@ DS.dayBox = (agent, day) => {
     <dt>Последний отчёт</dt><dd>${esc(x?.last || 'нет')}${early ? `<span class="ds-sub ds-warn">раньше конца дня на ${early} мин</span>` : ''}</dd>
     <dt>Визиты</dt><dd>${x?.plan ? `${x.done || 0} из ${x.plan}` : '—'}</dd>
     <dt>Опоздание</dt><dd class="${late ? 'neg' : ''}">${e.st === 'absent' ? 'невыход' + (e.auto ? ` (нет отчёта до ${esc(c.autoAbs)})` : '') : late ? `${late} мин · штраф ${DS.sum(late * c.fine)}` : b.t ? 'нет' : '—'}${b.t ? `<span class="ds-sub">считается по ${b.src === 'gps' ? 'GPS' : 'LINKO'}${b.warn ? ': выезда по GPS за этот день нет' : ''}</span>` : ''}</dd></dl>
-    <div class="ds-form"><label>Статус дня<select id="dbSt">${DS.stOptions(st, c.free[agent])}</select></label><label>Причина<input id="dbNote" maxlength="300" value="${esc(c.notes[day]?.[agent] || '')}" placeholder="Необязательно"></label></div>
-    <p class="mut">Любой статус снимает штраф за этот день. Агенту придёт сообщение в Telegram.</p>
+    <div class="ds-form"><label>Статус дня<select id="dbSt">${DS.stOptions(st, c.free[agent], DS.sunday(day))}</select></label><label>Причина<input id="dbNote" maxlength="300" value="${esc(c.notes[day]?.[agent] || '')}" placeholder="Необязательно"></label></div>
+    <p class="mut">Любой статус снимает штраф за этот день.${DS.sunday(day) ? ' В воскресенье штрафа нет и так; если агент работал, день остаётся в явке. «Выходной» вручную — день в явку не идёт.' : ''} Агенту придёт сообщение в Telegram.</p>
     <div class="actions"><button class="btn" id="dbSave" type="button">Сохранить</button> <button class="btn gray" id="dbNo" type="button">Закрыть</button></div>`);
   $('#dbNo', m).onclick = close;
   $('#dbSave', m).onclick = () => {
@@ -378,14 +381,14 @@ DS.VIEW = {
       const wait = !r.skip && !e.st && !b.t && x.plan > 0 && nowM > m.start ? nowM - m.start : 0;
       return { a, x, e, b, late, wait, skip: r.skip, ahead: x.first && x.gps && x.gps !== '-' ? DS.mins(x.gps) - DS.mins(x.first) : 0 };
     }).sort((p, q) => p.skip - q.skip || (q.late + q.wait) - (p.late + p.wait) || p.a.localeCompare(q.a));
-    const late = rows.filter(r => r.late), wait = rows.filter(r => r.wait), away = rows.filter(r => DS.away(r.e.st) || DS.half(r.e.st)), fine = late.reduce((s, r) => s + r.late * m.rate, 0);
+    const late = rows.filter(r => r.late), wait = rows.filter(r => r.wait), away = rows.filter(r => (DS.away(r.e.st) && !r.e.sun) || DS.half(r.e.st)), fine = late.reduce((s, r) => s + r.late * m.rate, 0);
     const fineAll = counted.reduce((s, r) => s + r.fine, 0), nLate = counted.reduce((s, r) => s + r.late, 0), nMin = counted.reduce((s, r) => s + r.lateMin, 0);
     const result = r => r.skip ? '<span class="mut">без учёта</span>' : r.e.st === 'absent' ? `<b class="neg">Невыход</b>${r.e.auto ? `<span class="ds-sub">нет отчёта до ${esc(c.autoAbs)}</span>` : ''}` : r.e.st ? `<b>${esc(DS.stName(r.e.st))}</b>`
       : r.late ? `<b class="neg">Опоздал на ${f(r.late)} мин</b>` : r.wait ? `<b class="neg">${gps && r.b.src === 'gps' ? 'Ещё не выехал' : 'Ещё нет отчёта'}</b><span class="ds-sub">уже ${f(r.wait)} мин</span>` : r.b.t ? '<b class="pos">Вовремя</b>' : `<span class="mut">${r.x.plan ? 'Ещё рано' : 'Нет плана на сегодня'}</span>`;
     body.innerHTML = `${DS.gpsErr ? `<p class="neg">GPS не загрузился: ${esc(DS.gpsErr)}. Время выезда может быть старым.</p>` : ''}<div class="kpis">
       ${UI.tile('Штраф сегодня', DS.sum(fine), { sub: late.length ? `${f(late.length)} ${UI.plural(late.length, 'опоздал', 'опоздали', 'опоздали')}` : 'опозданий нет', tone: fine ? 'bad' : 'good' })}
       ${UI.tile(gps ? 'Ещё не выехали' : 'Ещё нет отчёта', f(wait.length), { sub: wait.length ? wait.map(r => esc(r.a.split(' ')[0])).join(', ') : `после ${esc(m.startTxt)} — никого`, tone: wait.length ? 'bad' : 'good' })}
-      ${UI.tile('Нет на работе', f(away.length), { sub: away.length ? away.map(r => `${esc(r.a.split(' ')[0])} — ${esc(DS.stName(r.e.st).toLowerCase())}`).join(', ') : 'все в строю', tone: away.length ? 'warn' : 'good' })}
+      ${UI.tile('Нет на работе', f(away.length), { sub: away.length ? away.map(r => `${esc(r.a.split(' ')[0])} — ${esc(DS.stName(r.e.st).toLowerCase())}`).join(', ') : '' + (DS.sunday(t0) ? 'воскресенье — выходной' : 'все в строю'), tone: away.length ? 'warn' : 'good' })}
       ${UI.tile('Штрафы за период', DS.sum(fineAll), { sub: `${f(nLate)} ${UI.plural(nLate, 'опоздание', 'опоздания', 'опозданий')} · ${f(nMin)} мин`, tone: fineAll ? 'warn' : 'good' })}</div>
       ${UI.panel(`Сегодня, ${UI.dateRu(t0)}`, rows.length ? LX.table(['Агент', 'Выехал по GPS', 'Первый отчёт LINKO', 'Итог', '#Штраф', '#Визиты', 'Статус дня'], rows.map(r => `<tr><td>${LX.ag(r.a)}</td>
         <td>${r.x.gps === '-' ? '<span class="mut">не выезжал</span>' : r.x.gps ? `<span class="${gps ? 'ds-big' : ''} ${gps && r.late ? 'neg' : ''}">${r.x.gps}</span>` : '<span class="mut">нет GPS</span>'}</td>
