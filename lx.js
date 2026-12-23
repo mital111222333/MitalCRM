@@ -193,11 +193,54 @@ const LX = {
     };
     return Promise.all(ids.map(id => { const job = LX.jobs.find(j => j.id === id); return all(LX.fill(job.path, from, to)).then(r => r.map(x => LX.pick(x, job.pick))); }));
   },
+  // Old orders come in two steps. The orders themselves are quick (1 200 for the whole history — 3 s) and are shown at once.
+  // Their goods are slow (12 700 rows, 26 pages of 6 s: until 23.12 the search waited for all of them, 2–3 minutes, and showed nothing),
+  // so they are asked for only for the orders on the screen; the whole list, 5 pages at a time, only when many orders are shown.
+  GOODS_FEW: 40,
+  async pool(list, n, fn) { const out = []; let i = 0; await Promise.all(Array.from({ length: Math.min(n, list.length) }, async () => { while (i < list.length) { const k = i++; out[k] = await fn(list[k]); } })); return out; },
+  async api2(path) { try { return await LIVE.api(path); } catch (e) { if (e.auth) throw e; return LIVE.api(path); } }, // one page that failed is asked for once more
+  async allPages(path) {
+    const j = await LX.api2(path); if (Array.isArray(j)) return j;
+    const first = j?.results || [], total = Number(j?.count) || 0;
+    if (!j?.next || !first.length) return first;
+    if (!total) throw new Error('LINKO не сообщил число строк');
+    const pages = Array.from({ length: Math.ceil(total / first.length) - 1 }, (_, i) => i + 2);
+    const rest = await LX.pool(pages, 5, async n => (await LX.api2(path.replace(/([?&]page=)\d+/, '$1' + n)))?.results || []);
+    return first.concat(...rest);
+  },
   async fetchOrds(from, to) {
-    const [o, i] = await LX.rowsOf(['orders', 'items'], from, to);
-    const cur = LX.model().cur, inCur = r => !r['currency.name'] || r['currency.name'] === cur;
-    const O = o.filter(x => inCur(x) && !LX.dead(x.status)), byId = new Map(O.map(x => [x.id, x]));
-    return { ords: LX.mapOrds(O), lines: LX.mapLines(i.filter(x => inCur(x) && byId.has(x.order_id)), byId) };
+    await LX.load();
+    const job = LX.jobs.find(j => j.id === 'orders'), o = (await LX.allPages(LX.fill(job.path, from, to))).map(x => LX.pick(x, job.pick));
+    const cur = LX.model().cur, O = o.filter(x => (!x['currency.name'] || x['currency.name'] === cur) && !LX.dead(x.status));
+    return { from, to, cur, byId: new Map(O.map(x => [x.id, x])), ords: LX.mapOrds(O), lines: [], got: new Set(), all: false };
+  },
+  // goods rows of the orders in X; an order whose goods are already here is left as it is
+  addGoods(X, rows, ids) {
+    if (X.all) return; // the whole list came first, while this order was on its way
+    const job = LX.jobs.find(j => j.id === 'items'), R = rows.map(x => LX.pick(x, job.pick)).filter(x => X.byId.has(x.order_id) && !X.got.has(x.order_id) && (!ids || ids.includes(x.order_id)) && (!x['currency.name'] || x['currency.name'] === X.cur));
+    X.lines = X.lines.concat(LX.mapLines(R, X.byId));
+    if (ids) ids.forEach(id => X.got.add(id)); else X.all = true;
+  },
+  hasGoods: (X, id) => X.all || X.got.has(id),
+  async goodsOf(X, id) { if (!LX.hasGoods(X, id)) LX.addGoods(X, await LX.allPages(`sales/order_product/?order=${encodeURIComponent(id)}&page=1&page_size=500`), [id]); },
+  // the goods of these orders → a promise when something has to be loaded, null when all is here, on its way or failed (X.gerr)
+  needGoods(X, ids) {
+    const miss = ids.filter(id => !LX.hasGoods(X, id)), k = miss.length > LX.GOODS_FEW ? 'bulk' : 'few';
+    if (!miss.length || X[k] || X.gerr) return null;
+    X[k] = true;
+    const job = LX.jobs.find(j => j.id === 'items');
+    return (k === 'bulk' ? LX.allPages(LX.fill(job.path, X.from, X.to)).then(r => LX.addGoods(X, r)) : LX.pool(miss, 5, id => LX.goodsOf(X, id)))
+      .catch(e => { X.gerr = 'Не удалось загрузить товары из LINKO: ' + (e.message || e); }).finally(() => { X[k] = false; });
+  },
+  // a new click or search tries again what LINKO did not give
+  ordRetry() { if (LX.ordX?.err) LX.ordX = null; else if (LX.ordX) LX.ordX.gerr = ''; },
+  // «Заказы по дням» drawn again when its data came: on the page that is open NOW (live.js swaps the page element, so the one
+  // the load began on may be gone), without losing the scroll or what is being typed in the search
+  async ordRedraw(X) {
+    const el = document.getElementById('page'); if (LX.ordX !== X || !el || !/lxday/.test(location.hash)) return;
+    const q = document.getElementById('lxQ'), y = window.scrollY;
+    if (q && document.activeElement === q) { LX.ordQ = q.value; LX._qFocus = true; }
+    await EXT_PAGES.lxday(el); window.scrollTo(window.scrollX, y);
   },
   agentsOf(rows) { return [...new Set(rows.map(r => r.agent).filter(Boolean))].sort((a, b) => a.localeCompare(b)); },
   sumBy(rows, key, val = r => r.sum) { const m = new Map(); for (const r of rows) { const k = typeof key === 'function' ? key(r) : r[key]; m.set(k, (m.get(k) || 0) + val(r)); } return [...m.entries()].sort((a, b) => b[1] - a[1]); },
@@ -301,7 +344,7 @@ EXT_PAGES.lxday = async el => {
   if (needX && !X) {
     X = LX.ordX = { key: xKey, busy: true };
     if (typeof LIVE === 'undefined' || !LIVE.key()) Object.assign(X, { busy: false, err: 'На этом устройстве нет ключа LINKO — нажмите закладку «⚡ В MITAL CRM» в LINKO (на телефоне — ссылка / QR-код из «Синхронизация и настройки»).' });
-    else LX.fetchOrds(xFrom, xTo).then(r => Object.assign(X, r), e => { X.err = 'Не удалось загрузить заказы из LINKO: ' + (e.message || e); }).finally(() => { X.busy = false; if (LX.ordX === X && el.isConnected && /lxday/.test(location.hash)) EXT_PAGES.lxday(el); });
+    else LX.fetchOrds(xFrom, xTo).then(r => Object.assign(X, r), e => { X.err = 'Не удалось загрузить заказы из LINKO: ' + (e.message || e); }).finally(() => { X.busy = false; LX.ordRedraw(X); });
   }
   const xOrds = X?.ords ? X.ords.filter(o => o.date < base) : [], xLines = X?.lines ? X.lines.filter(l => l.date < base) : [];
   const allP = xOrds.concat(M.ords).filter(o => (!LX.agent || o.agent === LX.agent) && !LX.dead(o.status)), linesP = xLines.concat(M.lines);
@@ -309,10 +352,14 @@ EXT_PAGES.lxday = async el => {
   const perLbl = isAll ? 'все' : isT ? 'сегодня' : isY ? 'вчера' : pFrom === pTo ? UI.dateRu(pFrom) : `${pFrom ? 'с ' + UI.dateRu(pFrom) : ''}${pTo ? ' по ' + UI.dateRu(pTo) : ''}`.trim();
   const perCap = Q ? `Найдено по «${esc(Q)}»` : perLbl.charAt(0).toUpperCase() + perLbl.slice(1);
   const shown = allP.filter(o => inPer(o) && hit(o)).sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
+  // goods of the old orders on the screen: loaded after the orders are already shown
+  const oldIds = X?.ords ? shown.filter(o => o.date < base).map(o => o.id) : [];
+  if (oldIds.length) LX.needGoods(X, oldIds)?.then(() => LX.ordRedraw(X));
+  const noGoods = o => !!X?.ords && o.date < base && !LX.hasGoods(X, o.id), gWait = !X?.gerr && oldIds.some(id => !LX.hasGoods(X, id));
   const multiDay = new Set(shown.map(o => o.date)).size > 1;
   const items = new Map(); for (const l of linesP) { if (!items.has(l.order)) items.set(l.order, []); items.get(l.order).push(l); }
-  const xNote = !needX ? '' : X?.busy ? '<p class="mut" style="margin:6px 0">⏳ Загружаю заказы из LINKO за ' + (isAll ? 'всё время' : 'этот период') + '… Это может занять до минуты.</p>' : X?.err ? `<p class="neg" style="margin:6px 0">⚠ ${esc(X.err)} Показаны только заказы с ${UI.dateRu(base)}.</p>` : '';
-  const what = o => { const L = items.get(o.id) || []; return L.length ? L.map(l => `${esc(l.product)} <span class="mut">×${f(l.qty - l.ret)}${l.bonus ? ' бонус' : ''}</span>`).join('<br>') : '<span class="mut">—</span>'; };
+  const xNote = !needX ? '' : X?.busy ? '<p class="mut" style="margin:6px 0">⏳ Загружаю заказы из LINKO за ' + (isAll ? 'всё время' : 'этот период') + '… Обычно это несколько секунд.</p>' : X?.err ? `<p class="neg" style="margin:6px 0">⚠ ${esc(X.err)} Показаны только заказы с ${UI.dateRu(base)}.</p>` : X?.gerr ? `<p class="neg" style="margin:6px 0">⚠ ${esc(X.gerr)}. Заказы показаны без состава.</p>` : gWait ? '<p class="mut" style="margin:6px 0">⏳ Заказы найдены, загружаю их товары…</p>' : '';
+  const what = o => { const L = items.get(o.id) || []; return L.length ? L.map(l => `${esc(l.product)} <span class="mut">×${f(l.qty - l.ret)}${l.bonus ? ' бонус' : ''}</span>`).join('<br>') : `<span class="mut">${noGoods(o) && !X.gerr ? '⏳ загружаю…' : '—'}</span>`; };
   const shownIds = new Set(shown.map(o => o.id));
   const deadShown = dead.filter(o => (Q ? hit(o) : inPer(o))), retShown = Q ? [] : R.filter(r => inPer(r)).sort((a, b) => b.date.localeCompare(a.date)), retSum = retShown.reduce((x, r) => x + r.sum, 0);
   const brandsPer = LX.sumBy(linesP.filter(l => (!LX.agent || l.agent === LX.agent) && shownIds.has(l.order)), 'brand');
@@ -329,27 +376,33 @@ EXT_PAGES.lxday = async el => {
     ${[[deadShown.filter(o => !LX.wait(o.status)), '🚫 Отменено'], [deadShown.filter(o => LX.wait(o.status)), '⏳ Ждут подтверждения в LINKO']].map(([l, t]) => l.length ? `<p class="mut" style="margin:8px 0">${t} ${Q ? 'по поиску' : perLbl}: ${l.map(o => `№${esc(o.id)} ${LX.cl(o.client)} <b>${$$(o.sum)}</b>`).join(' · ')} — в суммы не входят.</p>` : '').join('')}
     <div class="grid">
     ${UI.panel('Заказано по дням', days.length > 1 ? CH.columns(days.slice(-31).map(d => ({ label: UI.dm(d), values: [sum(onDay(d))] })), [{ name: 'Заказы', color: 'var(--c1)' }], { fmt: f, height: 230 }) : '<p class="mut">Мало дней для графика.</p>', { cls: 'w12' })}
-    ${UI.panel(`${perCap} по агентам`, shown.length ? CH.hbars(LX.sumBy(shown, 'agent').map(([label, value]) => ({ label: `${label} (${shown.filter(o => o.agent === label).length})`, value })), { unit: LX.u(M.cur), fmt: f }) : '<p class="mut">За этот период заказов нет.</p>', { cls: 'w6' })}
-    ${UI.panel(`${perCap} по брендам`, brandsPer.length ? CH.hbars(brandsPer.map(([label, value]) => ({ label, value })), { unit: LX.u(M.cur), fmt: f, share: true }) : '<p class="mut">Нет товаров в заказах за этот период.</p>', { cls: 'w6' })}
+    ${UI.panel(`${perCap} по агентам`, shown.length ? CH.hbars(LX.sumBy(shown, 'agent').map(([label, value]) => ({ label: `${label} (${shown.filter(o => o.agent === label).length})`, value })), { unit: LX.u(M.cur), fmt: f }) : `<p class="mut">${X?.busy ? '⏳ Загружаю из LINKO…' : Q ? 'Ничего не найдено.' : 'За этот период заказов нет.'}</p>`, { cls: 'w6' })}
+    ${UI.panel(`${perCap} по брендам`, brandsPer.length ? CH.hbars(brandsPer.map(([label, value]) => ({ label, value })), { unit: LX.u(M.cur), fmt: f, share: true }) : `<p class="mut">${X?.busy || gWait ? '⏳ Загружаю из LINKO…' : 'Нет товаров в этих заказах.'}</p>`, { cls: 'w6' })}
     ${UI.panel(`${Q ? perCap + ' — по всем заказам' : isAll ? 'Все заказы' : 'Заказы ' + perLbl} (${shown.length}) · ${$$(sum(shown))}${retSum > 0.005 ? ` · возвраты отдельно ${$$(retSum)}` : ''}`, shown.length ? LX.table(['Накладная', 'Клиент / агент', '#Сумма', 'Что входит', 'Когда оплатить', 'Напоминание', ''], shown.slice(0, LX.ORD_MAX).map(o => { const r = IL ? INVO.rowOf(o, IL) : null, c = r ? r.x : {}, on = typeof INST !== 'undefined' && INST.cfg().on, pl = r ? INVO.planOf(r) : [], agreed = !!(c.plan || c.days); return `<tr data-oid="${esc(o.id)}" style="cursor:pointer"><td><b>№${esc(o.id)}</b><br><small class="mut">${multiDay ? esc(UI.dm(o.date)) + ' · ' : ''}${esc(o.time || '—')}</small></td><td>${LX.cl(o.client)}<br><small class="mut">${esc(o.agent)}</small></td><td class="n"><b>${f(o.sum)}</b>${r && r.disc > 0.05 ? `<br><small class="mut">скидка ${Math.round(r.disc * 10) / 10}%</small>` : ''}</td><td><small>${what(o)}</small></td><td style="white-space:nowrap">${pl.length ? pl.map(p => `${UI.dm(p.d)} · $${f(p.s)}`).join('<br>') : '—'}<br><small class="${agreed ? 'pos' : 'mut'}">${agreed ? '🤝 как договорились' : 'стандартный график'}</small></td><td><small>${on ? (pl.length ? '🔔 ' + pl.slice(0, 4).map(p => p.d > t0 ? `${UI.dm(INVO.addDays(p.d, -1))} и ${UI.dm(p.d)}` : '—').join('<br>🔔 ') + (pl.length > 4 ? '<br>…' : '') : '—') : '<span class="neg">выключены</span>'}</small></td><td><button class="btn gray sm" data-ocard="${esc(o.id)}" type="button">Открыть</button></td></tr>`; }), { max: '560px' }) : X?.busy ? '<p class="mut">⏳ Загружаю из LINKO…</p>' : Q ? `<p class="mut">По «${esc(Q)}» ничего не найдено. Номер накладной — цифрами (например 20145), клиента — частью имени.</p>` : '<p class="mut">Заказов за этот период нет.</p>', { cls: 'w12', sub: 'Нажмите на заказ: состав, срок оплаты, напоминания, «Договор» (печать и картинка)' + (shown.length > LX.ORD_MAX ? ` · показаны последние ${f(LX.ORD_MAX)} из ${f(shown.length)} — все есть в «⬇ Excel», или выберите период короче` : '') })}
     ${retShown.length ? UI.panel(`Возвраты ${perLbl} (${retShown.length}) · ${$$(retSum)}`, LX.table(['Дата', 'Клиент', 'Агент', '#Сумма', 'Причина'], retShown.map(r => `<tr><td>${UI.dateRu(r.date)}</td><td>${LX.cl(r.client)}</td><td>${esc(r.agent)}</td><td class="n"><b class="neg">−${f(r.sum)}</b></td><td><small class="mut">${esc(r.reason || '')}</small></td></tr>`), { max: '360px' }), { cls: 'w12', sub: 'Возвраты не вычитаются из заказов дня (обычно это товар из заказов прошлых дней) — они вычитаются только в итоге «За период — фактически»' }) : ''}
     ${UI.panel('Таблица: дни × агенты', LX.table(['День', ...agents.map(a => '#' + a), '#Заказано', '#Заказов', '#Возвраты'], [...new Set(days.concat(R.map(r => r.date)))].sort().reverse().map(d => { const D = onDay(d), m = new Map(LX.sumBy(D, 'agent')), rt = retIn(d, d); return `<tr><td>${UI.dateRu(d)}</td>${agents.map(a => `<td class="n">${m.get(a) ? f(m.get(a)) : '<span class="mut">—</span>'}</td>`).join('')}<td class="n"><b>${f(sum(D))}</b></td><td class="n">${D.length}</td><td class="n">${rt > 0.005 ? `<span class="neg">${f(rt)}</span>` : '<span class="mut">—</span>'}</td></tr>`; }), { max: '420px' }), { cls: 'w12', sub: (() => { const F = fact('', '9999'); return `За период: заказано ${$$(F.o)} − возвраты ${$$(F.r)} = фактически ${$$(F.f)}`; })() })}
     </div>`;
   LX.bindAgent(body);
-  const setPer = (from, to, mode) => { LX.ordPer = mode ? { mode } : { from, to }; LX.ordQ = ''; if (LX.ordX?.err) LX.ordX = null; EXT_PAGES.lxday(el); }; // a failed LINKO load is tried again on the next click
+  const setPer = (from, to, mode) => { LX.ordPer = mode ? { mode } : { from, to }; LX.ordQ = ''; LX.ordRetry(); EXT_PAGES.lxday(el); }; // a failed LINKO load is tried again on the next click
   body.querySelectorAll('[data-per]').forEach(b => b.onclick = () => { const v = b.dataset.per; v === 'all' ? setPer('', '') : setPer('', '', v === 'y' ? 'y' : 't'); });
   const fIn = $('#lxFrom', body), tIn = $('#lxTo', body);
   const onRange = () => { let a = fIn.value, z = tIn.value; if (a && z && a > z) [a, z] = [z, a]; setPer(a, z); };
   if (fIn) fIn.onchange = onRange; if (tIn) tIn.onchange = onRange;
-  const openOrd = id => { if (typeof INVO === 'undefined') return toast('Раздел «Накладные» не загружен — откройте его один раз'); const o = shown.find(x => String(x.id) === String(id)); if (o) INVO.orderCard(INVO.rowOf(o, IL), () => EXT_PAGES.lxday(el)); };
+  const openOrd = async id => {
+    if (typeof INVO === 'undefined') return toast('Раздел «Накладные» не загружен — откройте его один раз');
+    const o = shown.find(x => String(x.id) === String(id)); if (!o) return;
+    // the invoice and its contract are never opened without the goods
+    if (noGoods(o)) { toast('Загружаю товары накладной…'); try { await LX.goodsOf(X, o.id); } catch (e) { return toast('Не удалось загрузить товары из LINKO: ' + (e.message || e)); } if (!body.isConnected && !/lxday/.test(location.hash)) return; }
+    INVO.orderCard(INVO.rowOf(o, IL), () => { const p = document.getElementById('page'); if (p && /lxday/.test(location.hash)) EXT_PAGES.lxday(p); });
+  };
   body.querySelectorAll('[data-oid]').forEach(tr => tr.onclick = e => { if (e.target.closest('a,button,input,select')) return; openOrd(tr.dataset.oid); });
   body.querySelectorAll('[data-ocard]').forEach(b => b.onclick = () => openOrd(b.dataset.ocard));
   const qIn = $('#lxQ', body);
   if (qIn) {
     if (LX._qFocus) { LX._qFocus = false; qIn.focus(); qIn.setSelectionRange(qIn.value.length, qIn.value.length); }
-    qIn.oninput = () => { clearTimeout(LX._qT); LX._qT = setTimeout(() => { LX.ordQ = qIn.value; LX._qFocus = true; if (LX.ordX?.err) LX.ordX = null; EXT_PAGES.lxday(el); }, 400); };
+    qIn.oninput = () => { clearTimeout(LX._qT); LX._qT = setTimeout(() => { LX.ordQ = qIn.value; LX._qFocus = true; LX.ordRetry(); EXT_PAGES.lxday(el); }, 400); };
   }
-  $('#lxCsv', el).onclick = () => UI.csv('заказы-' + (Q ? 'поиск-' + Q : isAll ? 'все' : (pFrom || '') + '_' + (pTo || t0)), [['Дата', 'Время', 'Клиент', 'Агент', 'Сумма', 'Статус', 'Товары', 'Доставка', 'Адрес'], ...shown.map(o => [o.date, o.time, o.client, o.agent, o.sum, LX.st2(o.status), (items.get(o.id) || []).map(l => `${l.product} x${l.qty - l.ret}`).join('; '), o.deliver, o.address])]);
+  $('#lxCsv', el).onclick = () => X?.busy || gWait ? toast('Ещё загружаю из LINKO — подождите немного и нажмите снова') : UI.csv('заказы-' + (Q ? 'поиск-' + Q : isAll ? 'все' : (pFrom || '') + '_' + (pTo || t0)), [['Дата', 'Время', 'Клиент', 'Агент', 'Сумма', 'Статус', 'Товары', 'Доставка', 'Адрес'], ...shown.map(o => [o.date, o.time, o.client, o.agent, o.sum, LX.st2(o.status), (items.get(o.id) || []).map(l => `${l.product} x${l.qty - l.ret}`).join('; '), o.deliver, o.address])]);
 };
 
 
