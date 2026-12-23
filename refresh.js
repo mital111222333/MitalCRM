@@ -31,7 +31,8 @@
       if (!live && window.LINKO_AUTO) { LINKO_AUTO.lastTry = 0; for (let i = 0; i < 20 && LINKO_AUTO.busy; i++) await new Promise(r => setTimeout(r, 300)); await LINKO_AUTO.check(); }
       if (window.LIVE?.key()) { try { await LIVE.pull(); } catch { /* the files above are shown */ } } // today's sections straight from LINKO
       const ae = document.activeElement, typing = ae && (/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) || ae.isContentEditable) || document.querySelector('.modal-bg, dialog[open]');
-      if (!typing && typeof route === 'function') route();
+      if (window.LIVE?.listening()) dispatchEvent(new Event('crm:adopted')); // a voice is playing: live.js redraws the page after it
+      else if (!typing && typeof route === 'function') route();
       dispatchEvent(new Event('crm:refresh')); // ИИ-помощник пересчитывает подсказки
       lastAt = clock();
       // the clock above is when the button was pressed; what matters is when LINKO last gave the data

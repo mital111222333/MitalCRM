@@ -12,7 +12,7 @@ window.EXT_PAGES = window.EXT_PAGES || {};
 const AD = {
   SQL: 'supabase/migrations/20261219000001_agent_day.sql',
   st: { tab: 'ok', agent: '', q: '', ours: false },
-  rows: [], done: [], prices: [], shifts: [], noSql: false, err: '',
+  rows: [], done: [], prices: [], shifts: [], noSql: false, err: '', ver: 0,
   sb: () => window.AUTH?.sb || null,
   isNoSql: e => /client_prices|team_shifts|owner_state|visit_review|42P01|42703|42883|PGRST20[0-9]|schema cache|does not exist/i.test(String(e?.message || '') + String(e?.code || '')),
   params() { const i = location.hash.indexOf('?'); return Object.fromEntries(new URLSearchParams(i < 0 ? '' : location.hash.slice(i + 1))); },
@@ -31,18 +31,20 @@ const AD = {
     return out;
   },
   VSEL: 'id,agent,user_id,day,client,crm_client,planned,started_at,ended_at,minutes,facts,data,transcript,agent_ok_at,owner_state,owner_note,voices',
-  DONE_DAYS: 14,
-  async pull() {
-    const sb = AD.sb(); if (!sb) { AD.err = 'Войдите в CRM своим логином'; return; }
-    AD.err = ''; AD.noSql = false;
+  DONE_DAYS: 14, EVERY: 60000,
+  // quiet (the check every minute): a failure changes nothing on the screen; an answer older than your own decision is dropped
+  async pull(quiet) {
+    const sb = AD.sb(), ver = AD.ver; if (!sb) { if (!quiet) AD.err = 'Войдите в CRM своим логином'; return false; }
+    if (!quiet) { AD.err = ''; AD.noSql = false; }
     try {
       const [wait, done, shifts, prices] = await Promise.all([
         AD.all(() => sb.from('team_visit_reports').select(AD.VSEL).eq('owner_state', 'new').order('agent_ok_at', { ascending: false }).order('id')),
         AD.all(() => sb.from('team_visit_reports').select(AD.VSEL).eq('owner_state', 'ok').gte('day', AD.ago(AD.DONE_DAYS)).order('owner_at', { ascending: false }).order('id')),
         AD.all(() => sb.from('team_shifts').select('*').gte('day', AD.ago(30)).order('day', { ascending: false }).order('id')),
         AD.all(() => sb.from('client_prices').select('*').neq('status', 'no').order('day', { ascending: false }).order('id', { ascending: false }))]);
-      AD.rows = wait; AD.done = done; AD.shifts = shifts; AD.prices = prices;
-    } catch (e) { if (AD.isNoSql(e)) AD.noSql = true; else AD.err = 'Не удалось загрузить: ' + (e.message || e); }
+      if (quiet && ver !== AD.ver) return false;
+      AD.rows = wait; AD.done = done; AD.shifts = shifts; AD.prices = prices; AD.err = ''; AD.noSql = false; return true;
+    } catch (e) { if (quiet) return false; if (AD.isNoSql(e)) AD.noSql = true; else AD.err = 'Не удалось загрузить: ' + (e.message || e); }
   },
   async decide(id, ok, note = '') {
     const { data, error } = await AD.sb().rpc('visit_review', { p_id: id, p_ok: ok, p_note: note }); if (error) throw error;
@@ -51,7 +53,7 @@ const AD = {
     AD.stale(); return data;
   },
   // the base pages and the counters read their tables again
-  stale() { if (typeof RV !== 'undefined') RV.loaded = false; if (typeof KB !== 'undefined') KB.loaded = false; if (typeof REV !== 'undefined') REV.n = null; },
+  stale() { AD.ver++; if (typeof RV !== 'undefined') RV.loaded = false; if (typeof KB !== 'undefined') KB.loaded = false; if (typeof REV !== 'undefined') REV.n = null; },
   // the owner's own correction: the bot function rebuilds everything the report brings into the base
   async save(id, data, dossier, client) {
     const sb = AD.sb(), { data: { session } } = await sb.auth.getSession(); if (!session) throw new Error('Войдите в CRM');
@@ -234,18 +236,22 @@ window.EXT_PAGES.agentday = async el => {
   AD.css();
   const P = AD.params(); if (P.d) AD.st.tab = 'days'; else if (P.t === 'old') AD.st.tab = 'old'; else if (P.v) { AD.st.tab = 'ok'; AD.st.agent = ''; }
   el.innerHTML = `<div class="kb ad"><div class="page-head"><div><h2>Отчёты агентов</h2><div class="sub" id="adSub">Загрузка…</div></div><div class="actions"><button class="btn gray" id="adWo" type="button">Что выучил помощник</button><button class="btn gray" id="adXl" type="button">⬇ Excel</button><button class="btn gray" id="adRe" type="button">Обновить</button></div></div>
-    <div id="adMsg"></div><div id="adBar"></div><div id="adBody"><div class="soon">Загрузка…</div></div></div>`;
+    <div id="adMsg"></div><div id="adBar"></div><div id="adNew" aria-live="polite"></div><div id="adBody"><div class="soon">Загрузка…</div></div></div>`;
   const root = $('.ad', el), body = $('#adBody', root), S = AD.st;
   const mine = l => l.filter(r => !S.agent || r.agent === S.agent);
   const found = () => { const w = AD.norm(S.q).split(/\s+/).filter(Boolean); return AD.current(mine(AD.prices)).filter(p => p.ours === S.ours && w.every(x => AD.norm([AD.name(p), p.client, p.supplier, p.region, p.terms].join(' ')).includes(x))); };
+  const sub = () => `${AD.rows.length} ${UI.plural(AD.rows.length, 'отчёт ждёт', 'отчёта ждут', 'отчётов ждут')} вашего подтверждения`;
+  const counts = () => ({ ok: AD.rows.length, done: AD.done.length, prices: AD.prices.length ? AD.current(AD.prices).length : 0, days: AD.shifts.filter(s => s.owner_state === 'new').length });
+  let seen = new Set(); // the waiting reports already on the screen
   const draw = () => {
+    seen = new Set(AD.rows.map(r => r.id)); $('#adNew', root).innerHTML = '';
     const rest = typeof REV !== 'undefined' ? REV.rows.length : 0; if (S.tab === 'old' && !rest && REV.loaded) S.tab = 'ok';
-    const newDays = AD.shifts.filter(s => s.owner_state === 'new').length;
-    $('#adSub', root).textContent = AD.noSql ? 'нужно один раз включить' : AD.err ? '' : `${AD.rows.length} ${UI.plural(AD.rows.length, 'отчёт ждёт', 'отчёта ждут', 'отчётов ждут')} вашего подтверждения`;
+    const n = counts();
+    $('#adSub', root).textContent = AD.noSql ? 'нужно один раз включить' : AD.err ? '' : sub();
     $('#adMsg', root).innerHTML = AD.noSql ? `<div class="panel kb-warn"><b>Нужно один раз включить.</b> Supabase → SQL Editor → вставьте SQL → Run.<div class="bar" style="margin-top:8px"><button class="btn" id="adSql" type="button">Скопировать SQL</button><a class="btn gray" href="https://supabase.com/dashboard/project/oxchgcfyzszemqlvdjjr/sql/new" target="_blank" rel="noopener">Открыть SQL Editor</a></div></div>` : AD.err ? `<div class="panel kb-warn">${esc(AD.err)}</div>` : '';
     if (AD.noSql || AD.err) { $('#adBar', root).innerHTML = ''; body.innerHTML = ''; return; }
     const agents = [...new Set([...AD.rows, ...AD.done, ...AD.shifts, ...AD.prices].map(r => r.agent).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ru'));
-    $('#adBar', root).innerHTML = `<div class="kb-filt">${[['ok', 'Ждут вас', AD.rows.length], ['done', 'Подтверждённые', AD.done.length], ['prices', 'Цены в магазинах', AD.prices.length ? AD.current(AD.prices).length : 0], ['days', 'Дни агентов', newDays], ...(rest ? [['old', 'Старое и фото', rest]] : [])].map(([k, t, n]) => `<button type="button" class="kb-fb${S.tab === k ? ' on' : ''}" data-tab="${k}" aria-pressed="${S.tab === k}">${t} <small>${n}</small></button>`).join('')}
+    $('#adBar', root).innerHTML = `<div class="kb-filt">${[['ok', 'Ждут вас', n.ok], ['done', 'Подтверждённые', n.done], ['prices', 'Цены в магазинах', n.prices], ['days', 'Дни агентов', n.days], ...(rest ? [['old', 'Старое и фото', rest]] : [])].map(([k, t, n]) => `<button type="button" class="kb-fb${S.tab === k ? ' on' : ''}" data-tab="${k}" aria-pressed="${S.tab === k}">${t} <small>${n}</small></button>`).join('')}
       ${agents.length > 1 && S.tab !== 'old' ? `<select id="adAg" class="rv-reg" aria-label="Агент"><option value="">Все агенты</option>${agents.map(a => `<option ${S.agent === a ? 'selected' : ''}>${esc(a)}</option>`).join('')}</select>` : ''}</div>`;
     $('#adXl', root).hidden = S.tab !== 'prices';
     if (S.tab === 'ok') {
@@ -281,6 +287,7 @@ window.EXT_PAGES.agentday = async el => {
       toast(`Подтверждено: ${good}${good < l.length ? `, не удалось: ${l.length - good}` : ''}`); draw(); return;
     }
     if (t.id === 'adWo') { t.disabled = true; try { await AD.learnt(); } catch (e) { toast('Не удалось открыть: ' + (e.message || e)); } t.disabled = false; return; }
+    if (t.id === 'adShow') { S.tab = 'ok'; S.agent = ''; draw(); return; }
     if (t.id === 'adRe') { t.disabled = true; await reload(); t.disabled = false; return; }
     if (t.id === 'adSql') { try { await navigator.clipboard.writeText(await (await fetch(AD.SQL, { cache: 'no-cache' })).text()); toast('SQL скопирован — вставьте в SQL Editor и нажмите Run'); } catch { toast('Не удалось скопировать: файл ' + AD.SQL); } return; }
     if (t.id === 'adXl') UI.csv(`Цены в магазинах ${AD.ago(0)}.xlsx`, [['Масло', 'Фасовка', 'Магазин', 'Регион', 'Агент', 'Дата', 'Закупка', 'Валюта', 'Продажа', 'Валюта продажи', 'За', 'Наценка, %', 'Наше против него, %', 'Поставщик', 'Условия', 'Остаток'],
@@ -289,6 +296,20 @@ window.EXT_PAGES.agentday = async el => {
   root.addEventListener('change', ev => { if (ev.target.id === 'adAg') { S.agent = ev.target.value; draw(); } });
   root.addEventListener('input', ev => { if (ev.target.id === 'adQ') { S.q = ev.target.value; drawPrices(); } });
   await reload();
+  // new reports come in all day: every minute the numbers are read again, but the cards stay as they are — nothing jumps while you
+  // read or listen; new reports wait behind a button
+  clearInterval(AD.timer);
+  AD.timer = setInterval(async () => {
+    if (!root.isConnected) { clearInterval(AD.timer); return; }
+    if (document.hidden) return;
+    const bad = AD.err || AD.noSql;
+    if (!await AD.pull(true) || !root.isConnected) return;
+    if (bad) { draw(); return; }
+    $('#adSub', root).textContent = sub();
+    for (const [k, v] of Object.entries(counts())) { const b = $(`[data-tab="${k}"] small`, root); if (b) b.textContent = v; }
+    const fresh = AD.rows.filter(r => !seen.has(r.id)).length;
+    $('#adNew', root).innerHTML = fresh ? `<div class="bar" style="margin-bottom:12px"><button class="btn" id="adShow" type="button">Показать новые отчёты (${fresh})</button></div>` : '';
+  }, AD.EVERY);
   const to = P.v ? document.getElementById('adv' + P.v) : P.d ? document.getElementById('ads' + P.d) : null;
   if (to) to.scrollIntoView({ block: 'start' }); else if (P.v && root.isConnected && !AD.err && !AD.noSql) toast('Этот отчёт уже обработан');
 };

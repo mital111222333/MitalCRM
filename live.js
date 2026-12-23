@@ -7,7 +7,7 @@
 //    so devices cannot get into a «choose a version» conflict over them. Needs the LINKO key on the device: the computer
 //    gets it from the «⚡ В MITAL CRM» bookmark, a phone from the link / QR code in «Синхронизация и настройки».
 // The page is redrawn only when something new came, never while you type, have a window open or touched the page
-// in the last 8 seconds; it is drawn aside and swapped in whole, so it does not blink and keeps its scroll.
+// in the last 8 seconds, or listen to a voice message; it is drawn aside and swapped in whole, so it does not blink and keeps its scroll.
 window.LIVE = (() => {
   const EVERY = 30000, QUIET = 8000, STALE = 10 * 60000, API = 'https://mital.linko.uz/ru/api/v1/';
   let lastUse = 0, running = false, drawing = false, owed = false, err = '', okAt = 0, timer = null;
@@ -19,6 +19,11 @@ window.LIVE = (() => {
     return !!((ae && (/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) || ae.isContentEditable)) || document.querySelector('.modal-bg, dialog[open], #cloudConflict')
       || String(window.getSelection?.() || '') || Date.now() - lastUse < QUIET);
   };
+
+  // 23.12: a voice is being listened to — playing, paused halfway or still downloading. A redraw removes the player and the
+  // person had to start from the beginning, so it waits. Only the redraw: the data itself keeps loading (not in busyUser).
+  const listening = (root = document) => !!root.querySelector('[data-rpv].busy')
+    || [...root.querySelectorAll('audio, video')].some(m => !m.ended && (!m.paused || m.currentTime > 0));
 
   // one LINKO API answer; LINKO's "next" links may say http:// — the browser would block them on this https page
   async function api(path) {
@@ -104,11 +109,12 @@ window.LIVE = (() => {
   // ---------- redraw: the page is drawn into a hidden copy next to the old one and swapped in when it has settled ----------
   const scrolls = root => [...root.querySelectorAll('*')].map((e, i) => [i, e.scrollTop, e.scrollLeft]).filter(x => x[1] || x[2]);
   // «Пульс» (field.js) shows no LINKO live data and refreshes itself; rebuilding it reloads it from scratch,
-  // the page is short while loading, so the person reading an agent's day was thrown to the top
-  const SELF = /^#\/(field|reports)(\?|$)/;
+  // the page is short while loading, so the person reading an agent's day was thrown to the top. The same for the agents'
+  // reports and the agents' chat (agentday.js, agentchat.js)
+  const SELF = /^#\/(field|reports|agentday|agentchat)(\?|$)/;
   async function redraw() {
     if (SELF.test(location.hash)) { owed = false; return; }
-    if (busyUser() || drawing) { owed = true; return; }
+    if (busyUser() || listening() || drawing) { owed = true; return; }
     const old = document.getElementById('page');
     if (!old || typeof route !== 'function') return;
     owed = false; drawing = true;
@@ -128,6 +134,7 @@ window.LIVE = (() => {
       try { route(); } catch (e) { console.warn('live redraw', e); }
       await done;
       if (!old.isConnected || !fresh.isConnected) { fresh.remove(); if (old.isConnected) old.id = 'page'; return; }
+      if (listening(old)) { fresh.remove(); old.id = 'page'; owed = true; return; } // «play» was pressed while the copy was being drawn
       for (const p of ['position', 'left', 'top', 'width', 'visibility', 'pointerEvents']) fresh.style[p] = '';
       old.remove();
       scrollTo(scrollX, y);
@@ -171,7 +178,7 @@ window.LIVE = (() => {
 
   const start = () => { clearInterval(timer); timer = setInterval(tick, EVERY); };
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { tick(); start(); } });
-  addEventListener('load', () => { setTimeout(tick, 6000); start(); setInterval(() => { paint(); if (owed && !busyUser()) redraw(); }, 5000); });
+  addEventListener('load', () => { setTimeout(tick, 6000); start(); setInterval(() => { paint(); if (owed && !busyUser() && !listening()) redraw(); }, 5000); });
 
-  return { tick, pull, api, rows, key, paint, redraw, bal: () => bal, feed: () => feed, balErr: () => balErr, status: () => ({ okAt, err, live: LX.live, balAt: bal?.at, balErr }) };
+  return { tick, pull, api, rows, key, paint, redraw, listening, bal: () => bal, feed: () => feed, balErr: () => balErr, status: () => ({ okAt, err, live: LX.live, balAt: bal?.at, balErr }) };
 })();

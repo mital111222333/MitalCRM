@@ -181,6 +181,6 @@ EXT_PAGES.chat = async el => {
   await refresh(true);
   CHAT.timer = setInterval(() => {
     if (!document.body.contains(el) || location.hash !== '#/chat' || document.hidden) { if (!document.body.contains(el) || location.hash !== '#/chat') clearInterval(CHAT.timer); return; }
-    refresh(false);
+    if (!window.LIVE?.listening(el)) refresh(false); // a new message redraws the list: not under a playing voice
   }, 5000);
 };

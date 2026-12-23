@@ -321,7 +321,7 @@ window.LINKO_AUTO = {
     CRMLocal.grace && CRMLocal.grace.fix(CRMLocal.engine.getState()); // the final of the previous period takes the new time too
     for (const u of CRMLocal.engine.getState().wh.uploads || []) if (Date.now() - Date.parse(u.uploaded_at || 0) < 10 * 60000) u.snap_at = snap.at; // …and when LINKO gave each warehouse's stock
     x.linkoAuto.importedAt = snap.at; x.linkoAuto.checkedAt = new Date().toISOString(); x.linkoAuto.result = box.textContent.replace(/Открыть «Пульс»/, '').trim().slice(0, 300); CRMLocal.touch();
-    if (!quiet && box.textContent.includes('✓')) { toast(`Данные из LINKO обновлены (${new Date(snap.at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })})`); const ae = document.activeElement, typing = ae && (/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) || ae.isContentEditable) || document.querySelector('.modal-bg, dialog[open]'); if (!typing && typeof route === 'function') route(); }
+    if (!quiet && box.textContent.includes('✓')) { toast(`Данные из LINKO обновлены (${new Date(snap.at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })})`); const ae = document.activeElement, typing = ae && (/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) || ae.isContentEditable) || document.querySelector('.modal-bg, dialog[open]'); if (window.LIVE?.listening()) dispatchEvent(new Event('crm:adopted')); else if (!typing && typeof route === 'function') route(); }
     return true;
   },
   // «🔄 Обновить»: the Google script (published as a web app) asks LINKO for everything right now, in parallel,

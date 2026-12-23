@@ -340,7 +340,7 @@ window.CLOUD = (() => {
     await CRMLocal.replaceFromCloud(remote.state);
     set(LS.sha, remote.sha); sent(r0, u0); set(LS.at, remote.savedAt);
     if (kept) { rev++; set(LS.dirty, '1'); } // marks made here that the cloud did not have: sent on top of its version (see sync)
-    if (quiet) { dispatchEvent(new Event('crm:adopted')); return; }
+    if (quiet || window.LIVE?.listening?.()) { dispatchEvent(new Event('crm:adopted')); return; } // a voice is never cut either
     rerender();
     if (typeof toast === 'function' && remote.device) toast(`Данные обновлены: ${remote.device.split(' · ')[0].toLowerCase()}, ${new Date(remote.savedAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}`);
   }

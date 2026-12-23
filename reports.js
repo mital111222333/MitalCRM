@@ -527,6 +527,6 @@ EXT_PAGES.reportsOld = async el => {
   RPT.timer = setInterval(() => { if (!el.isConnected) { clearInterval(RPT.timer); return; } if (S.day === RPT.today() && !S.q && !document.hidden && !el.contains(document.activeElement) && !RPT.playing(el)) draw(true); }, 60000);
 };
 // 04.12: a voice being listened to is never cut by a quiet redraw (here and in «Пульс»)
-RPT.playing = el => [...(el || document).querySelectorAll('audio.rp-audio')].some(a => !a.paused);
+RPT.playing = el => LIVE.listening(el || document); // paused halfway or still downloading counts too
 if (!window.__rpVoice) { window.__rpVoice = 1; document.addEventListener('click', e => { const b = e.target.closest?.('[data-rpv]'); if (b) { e.preventDefault(); e.stopPropagation(); RPT.playVoice(b); } }, true); }
 window.RPT = RPT;
