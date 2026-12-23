@@ -111,6 +111,23 @@ window.CLOUD = (() => {
     for (const [k, v] of Object.entries(secrets || {})) ext[k] = { ...(ext[k] || {}), ...v };
     return { ...state, ext };
   };
+  // The keys of the owner. An error is never taken for «no keys»: until 23.12.2026 a break in the connection here gave an empty
+  // answer, the CRM went on without the keys and the next save wiped them in the database too (the Telegram bot was lost that way).
+  async function readSecrets(owner) {
+    for (let n = 1; ; n++) {
+      let r; try { r = await AUTH.sb.from('workspace_secrets').select('data').eq('owner_id', owner).maybeSingle(); } catch (e) { r = { error: e }; }
+      if (!r.error) return r.data?.data || {};
+      if (n === 3) throw sbErr(r.error, 'не удалось получить ключи');
+      await new Promise(ok => setTimeout(ok, 700 * n));
+    }
+  }
+  // what is written: a key this device does not have stays as it is in the database. Switching a bot off writes an empty value, so it
+  // still works; device keys are only filled in, never emptied (a phone without the GitHub key must not erase it)
+  function keepSecrets(there, mine) {
+    const out = { ...there };
+    for (const [k, v] of Object.entries(mine)) out[k] = { ...(there[k] || {}), ...(k === 'devkeys' ? Object.fromEntries(Object.entries(v).filter(x => x[1])) : v) };
+    return out;
+  }
   const ver = sha => (/^sb\d+$/.test(sha || '') ? Number(sha.slice(2)) : null);
   const fileOf = (owner, v) => `${owner}/v${v}.json.gz`;
   const sbErr = (e, what) => new Error(`База MITAL: ${what}: ${e?.message || e}`);
@@ -156,8 +173,8 @@ window.CLOUD = (() => {
     if (data?.app !== 'mitalcrm' || !data.state) throw new Error('Файл точки повреждён');
     const cur = await verNow(p.id);
     if (cur) { const c = await st.copy(fileOf(p.id, cur), `${snapDir(p.id)}/${tashDay()}-before-restore-v${cur}.json.gz`); if (c.error && !/exist|duplicate|409/i.test(c.error.message || '')) throw sbErr(c.error, 'не удалось сохранить текущую версию перед восстановлением'); }
-    let secrets = {}; try { secrets = JSON.parse(lastSecrets || '{}'); } catch { /* none */ }
-    await CRMLocal.replaceFromCloud(joinSecrets(data.state, secrets));
+    const secrets = await readSecrets(p.id);
+    await CRMLocal.replaceFromCloud(takeDevKeys(joinSecrets(data.state, secrets)));
     set(LS.sha, 'sb' + cur); set(LS.dirty, '1'); set(LS.user, '1');
     await sync({ force: true });
     rerender();
@@ -184,8 +201,8 @@ window.CLOUD = (() => {
     const data = JSON.parse(await gunzip(new Uint8Array(await blob.arrayBuffer())));
     let state = data.state;
     if (owner === me()?.id) {
-      const { data: s } = await sb.from('workspace_secrets').select('data').eq('owner_id', owner).maybeSingle();
-      lastSecrets = JSON.stringify(s?.data || {}); state = takeDevKeys(joinSecrets(state, s?.data));
+      const s = await readSecrets(owner);
+      lastSecrets = JSON.stringify(s); state = takeDevKeys(joinSecrets(state, s));
     }
     return { sha, savedAt: data.savedAt, device: data.device, state };
   }
@@ -227,7 +244,8 @@ window.CLOUD = (() => {
     }
     const sj = JSON.stringify(secrets);
     if (sj !== lastSecrets) {
-      const { error: e4 } = await sb.from('workspace_secrets').upsert({ owner_id: owner, data: secrets, updated_at: savedAt });
+      const all = keepSecrets(await readSecrets(owner), secrets);
+      const { error: e4 } = await sb.from('workspace_secrets').upsert({ owner_id: owner, data: all, updated_at: savedAt });
       if (e4) throw sbErr(e4, 'не удалось сохранить ключи');
       lastSecrets = sj;
     }

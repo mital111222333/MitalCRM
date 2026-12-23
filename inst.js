@@ -415,7 +415,7 @@ const INST = {
       await INVO.loadRegions();
       box.innerHTML = `<style>${INST.ctCss()}</style>${INST.ctDoc(k)}`; document.body.appendChild(box);
       const d = box.querySelector('.kdoc'); INST.ctFit(d); const s = await INST.ctToAgent(k, d, false);
-      if (s === 'ok') toast('📨 Договор в PDF отправлен агенту ' + INST.ctAgent(k)); else if (s !== 'same') toast('Договор агенту не отправлен: нет Telegram у ' + (INST.ctAgent(k) || 'агента'));
+      if (s === 'ok') toast('📨 Договор в PDF отправлен агенту ' + INST.ctAgent(k)); else if (s === 'notoken') toast('⚠ Договор агенту НЕ отправлен: Telegram-бот не подключён — раздел «Telegram агентам»'); else if (s !== 'same') toast('Договор агенту не отправлен: нет Telegram у ' + (INST.ctAgent(k) || 'агента'));
     } catch (e) { toast('Договор агенту не отправлен: ' + (e.message || e)); } finally { box.remove(); }
   },
   // the preview with the same buttons as the special offer: print, picture, send, copy

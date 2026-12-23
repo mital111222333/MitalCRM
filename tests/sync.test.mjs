@@ -29,7 +29,12 @@ function server() {
     copy: async () => ({}), list: async () => ({ data: [] }), remove: async () => ({}),
   };
   const gps = { select: () => gps, not: () => gps, gte: () => gps, order: async () => ({ data: [] }) };
-  S.sb = { from: t => (t === 'workspaces' ? q() : t === 'field_days' ? gps : { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null }) }) }), upsert: async () => ({}) }), storage: { from: () => st } };
+  // the keys (workspace_secrets); keysDown — how many requests in a row the connection drops
+  const keys = {
+    select: () => ({ eq: () => ({ maybeSingle: async () => (S.keysDown > 0 && S.keysDown-- ? { data: null, error: { message: 'Failed to fetch' } } : { data: S.keys ? { data: clone(S.keys) } : null }) }) }),
+    upsert: async v => { S.keys = clone(v.data); return {}; },
+  };
+  S.sb = { from: t => (t === 'workspaces' ? q() : t === 'field_days' ? gps : keys), storage: { from: () => st } };
   return S;
 }
 // one open page; ls — the browser's localStorage (shared by its tabs)
@@ -94,4 +99,29 @@ test('the later mark wins, a removed mark stays removed', async () => {
   const b = await page(S); await wait(20);
   b.DS.setStatus(A, D, D, ''); await wait(500); a.auto(); await wait(900);
   assert.equal(a.abs()[D]?.[A], undefined); assert.equal((await cloudAbs(S))[D]?.[A], undefined);
+});
+
+// ---------- the keys (Telegram bot token…) ----------
+const withBot = async () => {
+  const S = server(), A = await page(S);
+  A.ctx.CRMLocal.ext().tg = { token: 'T', chats: { A: { id: 1 } } }; A.ctx.CRMLocal.touch(); await wait(400);
+  assert.equal(S.keys.tg.token, 'T');
+  return { S, A };
+};
+for (const n of [1, 3]) test(`the connection drops while the keys are read (${n}×): the bot stays connected`, async () => {
+  const { S, A } = await withBot();
+  const B = await page(S); // the other device is open
+  A.auto(); await wait(400); // a new version in the cloud
+  S.keysDown = n;
+  await B.CLOUD.sync(); await wait(300); await B.CLOUD.sync(); await wait(300);
+  B.ctx.CRMLocal.ext().x = 1; B.ctx.CRMLocal.touch(); await wait(500);
+  assert.equal(S.keysDown, 0);
+  assert.equal(S.keys.tg?.token, 'T');
+});
+test('a device that has no key does not erase it; switching the bot off still works', async () => {
+  const { S, A } = await withBot();
+  delete A.ctx.CRMLocal.ext().tg.token; A.ctx.CRMLocal.touch(); await wait(500);
+  assert.equal(S.keys.tg.token, 'T');
+  A.ctx.CRMLocal.ext().tg.token = ''; A.ctx.CRMLocal.touch(); await wait(500);
+  assert.equal(S.keys.tg.token, '');
 });

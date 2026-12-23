@@ -491,7 +491,7 @@ const INVO = {
   // the contracts of just saved invoices, one after another; the tick «📨 Агенту в Telegram» in the contract window switches it off
   async auto(rows) {
     if (INVO.cfg().form.tgAgent === false) return;
-    const n = { ok: 0, no: new Set(), bad: [] }; let box = null;
+    const n = { ok: 0, no: new Set(), bad: [], off: false }; let box = null;
     try {
       await INVO.loadRegions();
       box = document.createElement('div'); box.setAttribute('aria-hidden', 'true'); box.style.cssText = 'position:fixed;left:-30000px;top:0;visibility:hidden;pointer-events:none;width:800px';
@@ -503,11 +503,11 @@ const INVO = {
           box.lastElementChild.innerHTML = INVO.doc(r); const d = box.querySelector('.cdoc'); INVO.fit(d);
           const k = await INVO.toAgent(r, d, false);
           if (k === 'ok') { n.ok++; if (rows.length > 1) await new Promise(ok => setTimeout(ok, 1100)); } // Telegram: about one message a second to a chat
-          else if (k === 'nochat' || k === 'notoken') n.no.add(r.agent || 'без агента');
+          else if (k === 'notoken') { n.off = true; break; } else if (k === 'nochat') n.no.add(r.agent || 'без агента');
         } catch (e) { n.bad.push(`№${r.id}: ${e.message || e}`); }
       }
     } catch (e) { n.bad.push(e.message || String(e)); } finally { box?.remove(); }
-    const t = [n.ok ? `📨 Договор в PDF отправлен агенту: ${n.ok}` : '', n.no.size ? `нет Telegram у: ${[...n.no].join(', ')}` : '', n.bad.length ? `не отправлено — ${n.bad.slice(0, 3).join('; ')}` : ''].filter(Boolean).join(' · ');
+    const t = [n.ok ? `📨 Договор в PDF отправлен агенту: ${n.ok}` : '', n.off ? '⚠ Договор агенту НЕ отправлен: Telegram-бот не подключён — раздел «Telegram агентам»' : '', n.no.size ? `нет Telegram у: ${[...n.no].join(', ')}` : '', n.bad.length ? `не отправлено — ${n.bad.slice(0, 3).join('; ')}` : ''].filter(Boolean).join(' · ');
     if (t) toast(t);
   },
   hash: s => { let h = 5381; for (let i = 0; i < s.length; i++) h = (h * 33 + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36); },
