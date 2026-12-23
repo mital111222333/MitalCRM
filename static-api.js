@@ -11,11 +11,15 @@
   const idbPut = async v => { const db = await idb(); return new Promise((res, rej) => { const tx = db.transaction(STORE, 'readwrite'); tx.objectStore(STORE).put(v, KEY); tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); }); };
 
   let engine = null, timer = null, dirty = false, lastSaved = null, saveError = null;
+  let writing = null; // a write on its way: «saved» means that one has finished too (cloud.js relies on it before replacing the data)
   const flush = async () => {
+    while (writing) await writing;
     if (!dirty || !engine) return;
     dirty = false; clearTimeout(timer);
+    let done; writing = new Promise(r => { done = r; });
     try { await idbPut(engine.getState()); lastSaved = new Date(); saveError = null; window.CLOUD?.changed(); }
     catch (e) { saveError = e; dirty = true; if (typeof toast === 'function') toast('Не удалось сохранить данные в браузере: ' + (e.message || e) + '. Скачайте резервную копию (раздел «Данные»).'); }
+    finally { writing = null; done(); }
   };
   const schedule = () => { dirty = true; clearTimeout(timer); timer = setTimeout(flush, 250); };
   addEventListener('pagehide', flush);

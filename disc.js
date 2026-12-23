@@ -9,6 +9,7 @@
 //   gpsFrom: 'YYYY-MM-DD', told: { day: { [agent]: 1 } },
 //   days: { 'YYYY-MM-DD': { [agent]: { first, last, plan, done, rej, gps: 'HH:MM' left home | '-' the car did not leave } } }, abs: { 'YYYY-MM-DD': { [agent]: status } },
 //   notes: { 'YYYY-MM-DD': { [agent]: reason } }, free: { [agent]: true }, skip: { [agent]: true },
+//   mlog: { 'YYYY-MM-DD': { [agent]: { st, note, at: ms } } } when each mark was made — cloud.js joins the marks of several devices by it,
 //   req: { [uid]: { agent, type, from, to, note, at, st: 'new' | 'ok' | 'no' } }, publishedAt }.
 // A status of the day is set by the manager or comes from an agent's request (approved by the manager): «absent» (невыход) and
 // «halfbad» (полдня без причины, half of a невыход) are violations; sick / leave / trip / family / vac / off / other excuse the whole
@@ -33,7 +34,7 @@ const DS = {
   cfg() {
     const x = CRMLocal.ext(); const c = (x.disc ||= { start: '09:00', route: 90, days: {} });
     if (c.fine == null) c.fine = 1000; if (c.end == null) c.end = '18:00'; if (c.autoAbs == null) c.autoAbs = '12:00'; if (c.notify == null) c.notify = true; if (c.gpsFrom == null) c.gpsFrom = '2026-12-19';
-    c.abs ||= {}; c.free ||= {}; c.skip ||= {}; c.notes ||= {}; c.req ||= {}; return c;
+    c.abs ||= {}; c.free ||= {}; c.skip ||= {}; c.notes ||= {}; c.req ||= {}; c.mlog ||= {}; return c;
   },
   lateOf(first, start) { const m = DS.mins(first); return m === null ? 0 : Math.max(0, m - start); }, // whole minutes after the start
   // the status of an agent's day: a mark of the manager, else the permanent free schedule, else '' (an ordinary working day)
@@ -128,10 +129,11 @@ const DS = {
     const c = DS.cfg(); let n = 0;
     for (let t = Date.parse(from + 'T12:00:00'), end = Date.parse(to + 'T12:00:00'); t <= end && n < 93; t += 864e5, n++) {
       const d = UI.localDate(t);
+      (c.mlog[d] ||= {})[agent] = { st, note: st ? note : '', at: Date.now() };
       if (st) { (c.abs[d] ||= {})[agent] = st; if (note) (c.notes[d] ||= {})[agent] = note; else if (c.notes[d]) delete c.notes[d][agent]; }
       else { if (c.abs[d]) { delete c.abs[d][agent]; if (!Object.keys(c.abs[d]).length) delete c.abs[d]; } if (c.notes[d]) { delete c.notes[d][agent]; if (!Object.keys(c.notes[d]).length) delete c.notes[d]; } }
     }
-    CRMLocal.touch(); DS.changed(); return n;
+    CRMLocal.autoTouch(); DS.changed(); return n; // not «your edit»: marks are joined with the other devices, no «choose a version» question
   },
   // a message to the agent in Telegram (bot of «Telegram агентам»); quiet when the agent has no chat or messages are off
   async tell(agent, text) {
@@ -171,7 +173,7 @@ const DS = {
         if (JSON.stringify(next) !== JSON.stringify(d)) { Object.assign(d, next); changed = true; }
       }
       // keep about two plan periods (the sheet shows this month and the previous one)
-      const keep = UI.localDate(Date.now() - 70 * 864e5); for (const o of [c.days, c.abs, c.notes]) for (const k of Object.keys(o)) if (k < keep) { delete o[k]; changed = true; }
+      const keep = UI.localDate(Date.now() - 70 * 864e5); for (const o of [c.days, c.abs, c.notes, c.mlog]) for (const k of Object.keys(o)) if (k < keep) { delete o[k]; changed = true; }
       for (const [id, q] of Object.entries(c.req)) if ((q.to || '') < keep) { delete c.req[id]; changed = true; }
       if (changed) CRMLocal.autoTouch();
       return changed;
@@ -268,7 +270,7 @@ const DS = {
   async decide(id, ok) {
     const c = DS.cfg(), q = c.req[id]; if (!q || q.st !== 'new') return;
     q.st = ok ? 'ok' : 'no'; q.done = new Date().toISOString();
-    if (ok) DS.setStatus(q.agent, q.from, q.to, q.type, q.note ? q.note + ' (заявка)' : 'по заявке'); else { CRMLocal.touch(); DS.changed(); }
+    if (ok) DS.setStatus(q.agent, q.from, q.to, q.type, q.note ? q.note + ' (заявка)' : 'по заявке'); else { CRMLocal.autoTouch(); DS.changed(); }
     const told = await DS.tell(q.agent, `${ok ? '✅ Заявка подтверждена' : '❌ Заявка отклонена'}: ${DS.ST[q.type]?.t || q.type}, ${DS.period(q.from, q.to)}${q.note ? '\nПричина: ' + q.note : ''}`);
     if (typeof AC !== 'undefined' && AC.publish) AC.publish({ force: true }).catch(() => {}); // the agent's cabinet shows the answer
     return told;

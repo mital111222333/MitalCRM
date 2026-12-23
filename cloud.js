@@ -10,9 +10,16 @@ window.CLOUD = (() => {
   // user: set when the unsent changes include your own edits, not only LINKO data the CRM loaded by itself
   const LS = { cfg: 'crm_cloud', sha: 'crm_cloud_sha', dirty: 'crm_cloud_dirty', at: 'crm_cloud_at', user: 'crm_cloud_user' };
   const FILE = 'crm-data.json.gz';
-  const get = k => { try { return localStorage.getItem(k); } catch { return null; } };
-  const set = (k, v) => { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* storage blocked */ } };
+  // the version this page holds and its unsent changes belong to THIS page: two tabs of one browser share localStorage but not the data in
+  // memory, and an old tab used to take the other tab's version number for its own and send its old data over the new
+  const own = new Map(), OWN = [LS.sha, LS.dirty, LS.user];
+  const stored = k => { try { return localStorage.getItem(k); } catch { return null; } };
+  const get = k => { if (!OWN.includes(k)) return stored(k); if (!own.has(k)) own.set(k, stored(k)); return own.get(k); };
+  const set = (k, v) => { if (OWN.includes(k)) own.set(k, v); try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* storage blocked */ } };
   let status = 'off', message = '', timer = null, busy = null, lastCheck = 0, conflict = null, autoN = 0;
+  let rev = 0, revUser = 0; // grow with every local change: a change made while a save is on its way is not in the saved file and stays unsent
+  OWN.forEach(get);
+  const sent = (r, u) => { if (rev === r) set(LS.dirty, null); if (revUser === u) set(LS.user, null); };
 
   if (get(LS.dirty)) set(LS.user, '1'); // unsent changes left from before this page opened are always treated as yours
   const cfg = () => { try { const c = JSON.parse(get(LS.cfg) || 'null'); return c && c.owner && c.repo && c.token ? c : null; } catch { return null; } };
@@ -185,7 +192,8 @@ window.CLOUD = (() => {
 
   async function pushSb({ force = false } = {}) {
     const sb = AUTH.sb, owner = me().id;
-    await CRMLocal.flushLocal?.();
+    await CRMLocal.save?.();
+    const r0 = rev, u0 = revUser; // the state is read right here, before the next await
     const full = withDevKeys(CRMLocal.engine.getState()), savedAt = new Date().toISOString();
     const { state, secrets } = splitSecrets(full);
     const bytes = await gzip(JSON.stringify({ app: 'mitalcrm', savedAt, device: device(), state }));
@@ -227,7 +235,7 @@ window.CLOUD = (() => {
     snapshot(owner, cur, row?.summary, s).catch(() => {}).finally(() => {
       if (next > 5) sb.storage.from(WS.BUCKET).remove([fileOf(owner, next - 5)]).catch(() => {}); // keep the last 5 versions
     });
-    set(LS.sha, 'sb' + next); set(LS.dirty, null); set(LS.user, null); set(LS.at, savedAt);
+    set(LS.sha, 'sb' + next); sent(r0, u0); set(LS.at, savedAt);
     window.BOTSNAP?.soon(); // the summary for the Mital AI bot (botsnap.js) follows every save
     return { ok: true, size: bytes.length };
   }
@@ -252,7 +260,8 @@ window.CLOUD = (() => {
   }
 
   async function pushGh(c = cfg(), { force = false } = {}) {
-    await CRMLocal.flushLocal?.();
+    await CRMLocal.save?.();
+    const r0 = rev, u0 = revUser;
     const state = CRMLocal.engine.getState(), savedAt = new Date().toISOString();
     const bytes = await gzip(JSON.stringify({ app: 'mitalcrm', savedAt, device: device(), state }));
     if (bytes.length > 45e6) throw new Error('Данных стало слишком много для одного файла (больше 45 МБ). Удалите старые загрузки в разделах «Загрузки».');
@@ -262,7 +271,7 @@ window.CLOUD = (() => {
     if (r.status === 409 || r.status === 422) return { conflict: true };
     if (!r.ok) throw new Error(await explain(r));
     const d = await r.json();
-    set(LS.sha, d.content.sha); set(LS.dirty, null); set(LS.user, null); set(LS.at, savedAt);
+    set(LS.sha, d.content.sha); sent(r0, u0); set(LS.at, savedAt);
     return { ok: true, size: bytes.length };
   }
 
@@ -289,10 +298,28 @@ window.CLOUD = (() => {
 
   const rerender = () => { if (typeof route === 'function') route(); };
 
+  // The attendance sheet (disc.js) is marked on several devices at once: every mark carries its time (ext.disc.mlog[day][agent] =
+  // { st, note, at }) and the later one wins, whichever version is kept. Copies into `to` the marks of `from` that are newer, and the
+  // answers to the agents' requests; → true when something was copied.
+  function mergeMarks(from, to) {
+    const a = from?.ext?.disc, b = to?.ext?.disc; if (!a || !b) return false;
+    let n = 0;
+    const put = (o, day, agent, v) => { if (v) (o[day] ||= {})[agent] = v; else if (o[day]) { delete o[day][agent]; if (!Object.keys(o[day]).length) delete o[day]; } };
+    for (const [day, list] of Object.entries(a.mlog || {})) for (const [agent, m] of Object.entries(list)) {
+      if (!(m.at > (b.mlog?.[day]?.[agent]?.at || 0))) continue;
+      ((b.mlog ||= {})[day] ||= {})[agent] = { ...m };
+      put(b.abs ||= {}, day, agent, m.st); put(b.notes ||= {}, day, agent, m.st ? m.note : ''); n++;
+    }
+    for (const [id, q] of Object.entries(a.req || {})) if (q.st !== 'new' && b.req?.[id]?.st === 'new') { b.req[id] = { ...q }; n++; }
+    return n > 0;
+  }
+
   // quiet: picked up by the 30-second check (live.js) — the page is redrawn when you are not busy with it, without a message
   async function adopt(remote, quiet = false) {
+    const kept = mergeMarks(CRMLocal.engine.getState(), remote.state), r0 = rev, u0 = revUser;
     await CRMLocal.replaceFromCloud(remote.state);
-    set(LS.sha, remote.sha); set(LS.dirty, null); set(LS.user, null); set(LS.at, remote.savedAt);
+    set(LS.sha, remote.sha); sent(r0, u0); set(LS.at, remote.savedAt);
+    if (kept) { rev++; set(LS.dirty, '1'); } // marks made here that the cloud did not have: sent on top of its version (see sync)
     if (quiet) { dispatchEvent(new Event('crm:adopted')); return; }
     rerender();
     if (typeof toast === 'function' && remote.device) toast(`Данные обновлены: ${remote.device.split(' · ')[0].toLowerCase()}, ${new Date(remote.savedAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}`);
@@ -307,9 +334,12 @@ window.CLOUD = (() => {
     d.innerHTML = `<div><b>Данные различаются.</b> В облаке — версия от ${new Date(remote.savedAt).toLocaleString('ru-RU')} (${esc(remote.device || 'другое устройство')}, загрузок: ${n(rs)}). На этом устройстве — загрузок: ${n(s)}. Какую оставить?</div>
       <div class="cc-btns"><button class="btn" id="ccRemote">Взять из облака</button><button class="btn gray" id="ccLocal">Оставить эту и отправить в облако</button></div>`;
     document.body.appendChild(d);
-    d.querySelector('#ccRemote').onclick = async () => { d.remove(); conflict = null; setStatus('loading'); try { await adopt(remote); setStatus('ok'); } catch (e) { setStatus('error', e.message); } };
-    d.querySelector('#ccLocal').onclick = async () => { d.remove(); conflict = null; set(LS.sha, remote.sha); await sync({ force: true }); };
+    d.querySelector('#ccRemote').onclick = async () => { d.remove(); conflict = null; setStatus('loading'); try { await adopt(remote); setStatus('ok'); later(); } catch (e) { setStatus('error', e.message); } };
+    d.querySelector('#ccLocal').onclick = async () => { d.remove(); conflict = null; if (mergeMarks(remote.state, CRMLocal.engine.getState())) CRMLocal.touch(); set(LS.sha, remote.sha); await sync({ force: true }); };
   }
+
+  // changes left unsent after a step (made while it was running) go in the next one
+  const later = () => { if (get(LS.dirty) && !conflict && status !== 'error') { setStatus('pending'); clearTimeout(timer); timer = setTimeout(() => sync(), 3000); } };
 
   // one sync step: send local changes, or pick up a newer cloud version
   async function sync({ force = false, quiet = false } = {}) {
@@ -324,6 +354,7 @@ window.CLOUD = (() => {
           const r = await push(c, { force });
           if (r.conflict) {
             const remote = await pull(c, { fresh: true });
+            await CRMLocal.save?.(); // an edit made while the cloud version was loading counts below
             // only LINKO data loaded by itself was unsent (two devices took the same new LINKO file at once):
             // take the cloud version and load LINKO on top of it if it is still newer — nothing of yours is lost, no question asked
             if (!get(LS.user) && !force && !remote.missing) {
@@ -339,14 +370,16 @@ window.CLOUD = (() => {
         const remote = await pull(c);
         lastCheck = Date.now();
         if (remote.missing) { if (store() === 'sb' && isEmpty()) return setStatus('ok'); setStatus('saving'); await push(c); return setStatus('ok'); } // an empty device never creates an empty workspace
+        await CRMLocal.save?.();
         const known = get(LS.sha);
+        if (known && get(LS.dirty)) return setStatus('pending'); // edited here while the cloud version was loading: do not replace it, send it (later)
         if (remote.sha === known) { setStatus('ok'); window.LINKO_AUTO?.check(); return; }
         const summary = CRMLocal.engine.summary(), localEmpty = !summary.wh && !summary.ag && !summary.tasks;
         if (!known && !localEmpty) return showConflict(remote); // first connection on a device that already has its own data
         await adopt(remote, quiet); setStatus('ok');
         window.LINKO_AUTO?.check();
       } catch (e) { setStatus('error', e.message); if (!quiet) toast('Синхронизация: ' + e.message); }
-      finally { busy = null; }
+      finally { busy = null; later(); }
     })();
     return busy;
   }
@@ -354,7 +387,7 @@ window.CLOUD = (() => {
   // called by static-api.js after every local save
   function changed() {
     if (!store()) return;
-    set(LS.dirty, '1'); if (!autoN) set(LS.user, '1'); setStatus('pending');
+    rev++; set(LS.dirty, '1'); if (!autoN) { revUser++; set(LS.user, '1'); } setStatus('pending');
     clearTimeout(timer); timer = setTimeout(() => sync(), 3000);
   }
 
