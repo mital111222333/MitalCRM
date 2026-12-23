@@ -32,7 +32,7 @@ jobs:
       - uses: denoland/setup-deno@v2
         with: { deno-version: v2.x }
       - name: type check
-        run: deno check supabase/functions/admin-users/index.ts supabase/functions/field-watch/index.ts
+        run: deno check supabase/functions/admin-users/index.ts supabase/functions/field-watch/index.ts supabase/functions/absence-notify/index.ts
   deploy-admin-users:
     needs: admin-users
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -48,3 +48,4 @@ jobs:
           if [ -z "$SUPABASE_ACCESS_TOKEN" ]; then echo "SUPABASE_ACCESS_TOKEN is not set — skipping deploy"; exit 0; fi
           npx -y supabase@latest functions deploy admin-users --remote=oxchgcfyzszemqlvdjjr --no-verify-jwt --use-api --yes
           npx -y supabase@latest functions deploy field-watch --remote=oxchgcfyzszemqlvdjjr --no-verify-jwt --use-api --yes
+          npx -y supabase@latest functions deploy absence-notify --remote=oxchgcfyzszemqlvdjjr --no-verify-jwt --use-api --yes

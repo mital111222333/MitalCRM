@@ -328,7 +328,9 @@ window.CLOUD = (() => {
       ((b.mlog ||= {})[day] ||= {})[agent] = { ...m };
       put(b.abs ||= {}, day, agent, m.st); put(b.notes ||= {}, day, agent, m.st ? m.note : ''); n++;
     }
-    for (const [id, q] of Object.entries(a.req || {})) if (q.st !== 'new' && b.req?.[id]?.st === 'new') { b.req[id] = { ...q }; n++; }
+    // agents' requests: one the other side has not got (its row in crm_inbox is already marked as taken), and the later decision
+    const old = new Date(Date.now() - 69 * 864e5).toISOString().slice(0, 10);
+    for (const [id, q] of Object.entries(a.req || {})) { const cur = b.req?.[id]; if (cur ? (q.done || '') > (cur.done || '') : (q.to || '') >= old) { (b.req ||= {})[id] = { ...q }; n++; } }
     return n > 0;
   }
 

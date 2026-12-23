@@ -63,7 +63,7 @@ const BOTSNAP = {
         route_pct: r.route == null ? null : Math.round(r.route * 100), rejects: r.rej, rejects_no_reason: r.noWhy, visits_outside_plan: r.outside, violations: r.marks,
         days: days(r.agent, r.log || []), ahead: (ahead[r.agent] || []).sort((x, y) => x.day.localeCompare(y.day)),
       })),
-      requests: Object.entries(c.req || {}).map(([id, q]) => ({ id, agent: q.agent, type: ST(q.type), from: q.from, to: q.to, note: q.note || '', state: q.st === 'ok' ? 'одобрено' : q.st === 'no' ? 'отказано' : 'ждёт решения', at: q.at || '' }))
+      requests: Object.entries(c.req || {}).map(([id, q]) => ({ id, agent: q.agent, type: DS.reqName(q), in_advance: DS.adv(q), from: q.from, to: q.to, note: q.note || '', state: q.st === 'ok' ? 'одобрено' : q.st === 'no' ? 'отказано' : q.st === 'seen' ? 'принято к сведению, штраф остаётся' : 'ждёт решения', at: q.at || '' }))
         .sort((x, y) => String(y.at).localeCompare(String(x.at))).slice(0, 60),
     };
   },

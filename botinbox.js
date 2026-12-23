@@ -30,8 +30,8 @@ const BOTIN = {
       await CRMLocal.flush?.(); // saved before the rows are marked: nothing is lost if the page closes now
       for (const x of results) await AUTH.sb.from('crm_inbox').update({ applied_at: new Date().toISOString(), result: x.res }).eq('id', x.id);
       if (typeof AC !== 'undefined' && results.some(x => /задание|отметка агента/.test(x.res))) { AC.publish({ force: true }).catch(() => {}); AC.publishDb({ force: true }).catch(() => {}); }
-      const ag = results.filter(x => /^отметка агента/.test(x.res)).length;
-      toast(ag ? `Новые отметки агентов: ${ag} — Агенты → Задания агентам${results.length > ag ? ` · JUMAVOY: ${results.length - ag}` : ''}` : `JUMAVOY: внесено в CRM — ${results.length}`);
+      const ag = results.filter(x => /^отметка агента/.test(x.res)).length, abs = results.filter(x => /заявка на отсутствие/.test(x.res)).length;
+      toast(abs ? `Агенты отпрашиваются: ${abs} — Пульс → Дисциплина` : ag ? `Новые отметки агентов: ${ag} — Агенты → Задания агентам${results.length > ag ? ` · JUMAVOY: ${results.length - ag}` : ''}` : `JUMAVOY: внесено в CRM — ${results.length}`);
       return results.length;
     } catch (e) { console.warn('botinbox', e); return 0; } finally { BOTIN.busy = false; }
   },
@@ -42,7 +42,7 @@ const BOTIN = {
     if (r.kind === 'agent') {
       if (!p.agent || !p.act) return 'пропущено: нет агента';
       if (p.act === 'collect') { const d = await REP.load(); if (!d.empty && !d.clients.some(c => c.name === p.client && c.agent === p.agent)) return 'пропущено: клиент не этого агента'; }
-      const ok = typeof ATK !== 'undefined' && await ATK.applyMark({ ...p, at: p.at || r.created_at });
+      const ok = typeof ATK !== 'undefined' && await ATK.applyMark({ ...p, at: p.act === 'absreq' ? r.created_at : p.at || r.created_at }); // «заранее» is judged by the server's clock, not the phone's
       if (!ok) return 'пропущено: задание или клиент не найдены';
       BOTIN.agentMarks = (BOTIN.agentMarks || 0) + 1;
       const R = { paid: 'оплатил', promise: 'обещал', refuse: 'отказ', noanswer: 'недозвон' };

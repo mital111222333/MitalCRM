@@ -53,6 +53,10 @@
   .me-top button[hidden] { display: none; }
   /* a client's name opens his card; windows (contract picture, client card) */
   [data-cl] { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+  .ask { display: grid; gap: 16px; } .ask > * { min-width: 0; } .ask label { display: grid; gap: 6px; } .ask input, .ask textarea { width: 100%; box-sizing: border-box; min-height: 44px; }
+  .ask .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 0; } .ask .chips button { min-height: 44px; } .ask .chips + label, .ask-d { margin-top: 10px; }
+  .ask-d { display: flex; gap: 10px; } .ask-d label { flex: 1; min-width: 0; } .ask #akGo { min-height: 48px; justify-content: center; text-align: center; } .ask #akMsg { margin: 0; } .ask #akMsg:empty { display: none; }
+  .ask-r { padding: 12px 14px; border-radius: 10px; line-height: 1.45; } .ask-r.ok { background: #2fa86422; } .ask-r.warn { background: #e9a23b2e; }
   .me-sheet { z-index: 30; padding: 3vh 8px; }
   .me-sheet .modal { position: relative; padding: 16px; }
   .me-sheet .me-x { position: absolute; top: 10px; right: 10px; }
@@ -92,14 +96,14 @@
 <main class="me-wrap">
   <div class="page-head"><div><h2 id="meName">Мой кабинет</h2><div class="sub" id="meSub"></div></div></div>
   <p id="meMsg" class="mut" role="status" hidden></p>
-  <nav class="tabs me-tabs" aria-label="Разделы"><a href="#" data-tab="main" class="on"><span class="ic" aria-hidden="true">🏠</span>Главное</a><a href="#" data-tab="collect"><span class="ic" aria-hidden="true">💰</span>Сбор <span id="meCqN"></span></a><a href="#" data-tab="cal"><span class="ic" aria-hidden="true">📅</span>Оплаты</a><a href="#" data-tab="tasks"><span class="ic" aria-hidden="true">✅</span>Задания <span id="meTaskN"></span></a><a href="#" data-tab="clients" class="wide"><span class="ic" aria-hidden="true">👥</span>Клиенты</a><a href="#" data-tab="contracts" class="wide"><span class="ic" aria-hidden="true">📄</span>Договоры</a><a href="#" data-tab="stock" class="wide"><span class="ic" aria-hidden="true">📦</span>Склад</a><a href="#" data-tab="disc" class="wide"><span class="ic" aria-hidden="true">⏰</span>Дисциплина</a><a href="#" data-tab="chat" class="wide"><span class="ic" aria-hidden="true">💬</span>Чат</a><a class="wide" href="https://mital111222333.github.io/academy/" target="_blank" rel="noopener"><span class="ic" aria-hidden="true">🎓</span>Академия</a><a href="#" data-ai="1" id="meAiTab" class="wide" hidden><span class="ic" aria-hidden="true">🤖</span>Ассистент</a><a href="#" data-tab="more" class="mob"><span class="ic" aria-hidden="true">☰</span>Ещё</a></nav>
+  <nav class="tabs me-tabs" aria-label="Разделы"><a href="#" data-tab="main" class="on"><span class="ic" aria-hidden="true">🏠</span>Главное</a><a href="#" data-tab="collect"><span class="ic" aria-hidden="true">💰</span>Сбор <span id="meCqN"></span></a><a href="#" data-tab="cal"><span class="ic" aria-hidden="true">📅</span>Оплаты</a><a href="#" data-tab="tasks"><span class="ic" aria-hidden="true">✅</span>Задания <span id="meTaskN"></span></a><a href="#" data-tab="clients" class="wide"><span class="ic" aria-hidden="true">👥</span>Клиенты</a><a href="#" data-tab="contracts" class="wide"><span class="ic" aria-hidden="true">📄</span>Договоры</a><a href="#" data-tab="stock" class="wide"><span class="ic" aria-hidden="true">📦</span>Склад</a><a href="#" data-tab="disc" class="wide"><span class="ic" aria-hidden="true">⏰</span>Дисциплина</a><a href="#" data-tab="ask" class="wide"><span class="ic" aria-hidden="true">🙋</span>Отпроситься</a><a href="#" data-tab="chat" class="wide"><span class="ic" aria-hidden="true">💬</span>Чат</a><a class="wide" href="https://mital111222333.github.io/academy/" target="_blank" rel="noopener"><span class="ic" aria-hidden="true">🎓</span>Академия</a><a href="#" data-ai="1" id="meAiTab" class="wide" hidden><span class="ic" aria-hidden="true">🤖</span>Ассистент</a><a href="#" data-tab="more" class="mob"><span class="ic" aria-hidden="true">☰</span>Ещё</a></nav>
   <div id="meBody"></div>
 </main>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="cpdf.js?v=202612191300"></script>
-<script src="me-uz.js?v=202612191300"></script>
+<script src="me-uz.js?v=202612232000"></script>
 <script src="voice.js?v=202612191200"></script>
-<script src="me.js?v=202612191300"></script>
+<script src="me.js?v=202612232000"></script>
 </body>
 </html>

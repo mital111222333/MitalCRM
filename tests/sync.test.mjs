@@ -49,7 +49,7 @@ async function page(S, ls = new Map()) {
     indexedDB: { open() { const r = {}; setTimeout(() => { r.result = { transaction: () => { const tx = { objectStore: () => ({ get: () => { const g = {}; setTimeout(() => g.onsuccess()); return g; }, put() { setTimeout(() => tx.oncomplete()); } }) }; return tx; } }; r.onsuccess(); }); return r; } },
     fetch: async () => ({ ok: false }), toast() {}, esc: s => s, INBOX_HANDLERS: {}, EXT_PAGES: {},
     LX: { agentName: n => n, d: () => [], st: () => null, has: () => false },
-    UI: { localDate: ms => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; } },
+    UI: { dateRu: d => d, localDate: ms => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; } },
     CRMEngine: { createEngine: o => { onChange = o.onChange; return { getState: () => state, importState: x => { state = clone(x); onChange(); }, summary: () => ({ wh: 1, ag: 0, tasks: 0 }) }; } },
     AUTH: { sb: S.sb, profile: { id: 'me', role: 'admin' } },
   };
@@ -124,4 +124,16 @@ test('a device that has no key does not erase it; switching the bot off still wo
   assert.equal(S.keys.tg.token, 'T');
   A.ctx.CRMLocal.ext().tg.token = ''; A.ctx.CRMLocal.touch(); await wait(500);
   assert.equal(S.keys.tg.token, '');
+});
+
+// ---------- agents' requests («Отпроситься») ----------
+test('a request taken on one device survives the version of another; the later decision wins', async () => {
+  const S = server(), a = await page(S); a.auto(); await wait(400);
+  const b = await page(S), day = new Date(Date.now() + 864e5).toISOString().slice(0, 10), req = p => p.ctx.CRMLocal.ext().disc.req?.r1;
+  a.ctx.INBOX_HANDLERS.absreq({ uid: 'r1', agent: A, type: 'leave', from: day, to: day, note: 'x', at: new Date().toISOString() }); b.auto(); await wait(900);
+  await a.CLOUD.sync({ quiet: true }); await b.CLOUD.sync({ quiet: true }); await wait(400);
+  assert.equal(req(a)?.st, 'new'); assert.equal(req(b)?.st, 'new');
+  a.DS.decide('r1', 'ok'); await wait(30); b.DS.decide('r1', 'no'); await wait(900);
+  await a.CLOUD.sync({ quiet: true }); await b.CLOUD.sync({ quiet: true }); await wait(400);
+  assert.equal(req(a).st, 'no'); assert.equal(req(b).st, 'no'); assert.equal(a.abs()[day]?.[A], undefined);
 });

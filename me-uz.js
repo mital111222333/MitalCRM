@@ -116,11 +116,28 @@ window.ME_UZ = [
 
   // discipline
   ['Опозданий', 'Kechikishlar'], ['Невыходов', 'Ishga chiqmaslik'], ['Ранний уход', 'Erta ketish'], ['визитов из плана за период', 'davrdagi rejadan tashriflar'], ['Табель за период (16–15)', 'Davr tabeli (16–15)'],
-  ['Явка', 'Davomat'], ['ранний уход', 'erta ketish'], ['невыходов', 'chiqmaslik'], ['📝 Отсутствие', '📝 Ishda boʻlmaslik'], ['Причина', 'Sabab'], ['По дням', 'Kunlar boʻyicha'],
+  ['Явка', 'Davomat'], ['ранний уход', 'erta ketish'], ['невыходов', 'chiqmaslik'], ['Причина', 'Sabab'], ['По дням', 'Kunlar boʻyicha'],
   ['День', 'Kun'], ['Первый отчёт', 'Birinchi hisobot'], ['Опоздание', 'Kechikish'], ['Штраф', 'Jarima'], ['Визиты', 'Tashriflar'], ['Заявка', 'Ariza'], ['Ответ', 'Javob'],
   ['✓ подтверждена', '✓ tasdiqlandi'], ['отклонена', 'rad etildi'], ['ждёт ответа', 'javob kutmoqda'], ['Данных о дисциплине пока нет.', 'Intizom maʼlumotlari hali yoʻq.'],
   ['Проверьте даты', 'Sanalarni tekshiring'], ['Напишите причину', 'Sababini yozing'], ['✓ Заявка отправлена руководителю. Ответ придёт в Telegram.', '✓ Ariza rahbarga yuborildi. Javob Telegram ga keladi.'],
   ['Больничный', 'Kasallik'], ['Командировка', 'Xizmat safari'], ['Отпросился', 'Ruxsat soʻradi'], ['Семейные обстоятельства', 'Oilaviy sabablar'], ['Отпуск', 'Taʼtil'], ['Невыход', 'Ishga chiqmadi'],
+
+  // «Отпроситься»: asking for leave
+  ['Отпроситься', 'Ruxsat soʻrash'], ['Что случилось', 'Nima boʻldi'], ['Когда', 'Qachon'], ['На сколько', 'Qancha vaqtga'], ['Какая половина дня', 'Kunning qaysi yarmi'],
+  ['Не выйду на работу', 'Ishga chiqmayman'], ['Полдня', 'Yarim kun'], ['Опоздаю', 'Kechikaman'], ['Болею', 'Kasalman'], ['Семейное дело', 'Oilaviy ish'], ['Другое', 'Boshqa'],
+  ['Завтра', 'Ertaga'], ['В понедельник', 'Dushanba kuni'], ['Сегодня', 'Bugun'], ['Другой день', 'Boshqa kun'], ['Другие дни', 'Boshqa kunlar'],
+  ['30 минут', '30 daqiqa'], ['1 час', '1 soat'], ['2 часа', '2 soat'], ['3 часа', '3 soat'], ['Выеду на работу в', 'Ishga chiqish vaqtim'],
+  ['До обеда не буду', 'Tushgacha boʻlmayman'], ['После обеда уйду', 'Tushdan keyin ketaman'], ['до обеда не буду', 'tushgacha boʻlmayman'], ['после обеда уйду', 'tushdan keyin ketaman'],
+  ['Например: везу ребёнка к врачу', 'Masalan: bolamni shifokorga olib boraman'],
+  ['Вы отпрашиваетесь заранее.', 'Siz oldindan ruxsat soʻrayapsiz.'], ['Дождитесь ответа руководителя. Пока ответа нет, это обычный рабочий день.', 'Rahbar javobini kuting. Javob boʻlmaguncha bu oddiy ish kuni.'],
+  ['Это уже не отпрашивание, а предупреждение.', 'Bu endi ruxsat soʻrash emas, balki ogohlantirish.'], ['Штраф остаётся, если руководитель его не снимет.', 'Rahbar bekor qilmasa, jarima qoladi.'],
+  ['Отпрашиваться нужно накануне до', 'Ruxsatni bir kun oldin soʻrash kerak, soat'], ['Отпрашиваться нужно накануне', 'Ruxsatni bir kun oldin soʻrash kerak'],
+  ['Предупредить руководителя', 'Rahbarni ogohlantirish'], ['Мои заявки', 'Arizalarim'], ['Заявок пока нет.', 'Hozircha ariza yoʻq.'],
+  ['✓ отпустили', '✓ ruxsat berildi'], ['✓ без штрафа', '✓ jarimasiz'], ['отказано', 'rad etildi'], ['штраф остаётся', 'jarima qoladi'],
+  ['Полдня — отпросился', 'Yarim kun'], ['Отпросился на день', 'Bir kunga ruxsat'], ['Отсутствие на день', 'Bir kun ishda boʻlmaslik'], ['Другая причина', 'Boshqa sabab'],
+  ['Укажите, во сколько выедете', 'Soat nechada chiqishingizni kiriting'], ['Это не опоздание: время не позже начала рабочего дня', 'Bu kechikish emas: vaqt ish boshlanishidan kech emas'], ['Выберите половину дня', 'Kunning yarmini tanlang'],
+  ['✓ Отправлено. Ответ придёт в Telegram.', '✓ Yuborildi. Javob Telegram ga keladi.'], ['✓ Руководитель предупреждён. Ответ придёт в Telegram.', '✓ Rahbar ogohlantirildi. Javob Telegram ga keladi.'],
+  ['Заявка сохранена, но сообщение руководителю в Telegram не ушло. Напишите ему сами.', 'Ariza saqlandi, lekin rahbarga Telegram xabari bormadi. Unga oʻzingiz yozing.'], ['Не отправилось — проверьте интернет', 'Yuborilmadi — internetni tekshiring'],
 
   // store keeper
   ['Сверка склада', 'Ombor sanogʻi'], ['Начать сверку', 'Sanoqni boshlash'], ['Отправить сверку', 'Sanoqni yuborish'], ['Пересчитайте товары', 'Tovarlarni qayta sanang'], ['Поиск товара', 'Tovar qidirish'],

@@ -61,7 +61,7 @@
   async function logout() {
     if (!confirm('Выйти из аккаунта на этом телефоне?')) return;
     try { if (SB) await SB.auth.signOut(); } catch { /* offline: the local session is removed anyway */ }
-    for (const k of ['crm_me', 'crm_auth', 'mital_me', DATA_KEY, 'mital_me_data', 'mital_me_marks', 'mital_me_cq', 'mital_cnt']) { try { localStorage.removeItem(k); } catch { /* blocked */ } }
+    for (const k of ['crm_me', 'crm_auth', 'mital_me', DATA_KEY, 'mital_me_data', 'mital_me_marks', 'mital_me_reqs', 'mital_me_cq', 'mital_cnt']) { try { localStorage.removeItem(k); } catch { /* blocked */ } }
     location.replace(inTg ? './?tg=1' : './');
   }
   function bindExtras(root) {
@@ -78,8 +78,9 @@
     const tr = s => { if (!s || !/[А-Яа-яЁё]/.test(s)) return s; let o = s; for (const [ru, re, uz] of T) if (o.includes(ru)) o = o.replace(re, uz); return o; };
     const walk = root => {
       if (root.nodeType === 3) { const v = tr(root.nodeValue); if (v !== root.nodeValue) root.nodeValue = v; return; }
-      if (root.nodeType !== 1 || root.tagName === 'SCRIPT' || root.tagName === 'STYLE' || root.tagName === 'TEXTAREA') return;
+      if (root.nodeType !== 1 || root.tagName === 'SCRIPT' || root.tagName === 'STYLE') return;
       for (const a of ATTR) if (root.hasAttribute?.(a)) { const v = tr(root.getAttribute(a)); if (v !== root.getAttribute(a)) root.setAttribute(a, v); }
+      if (root.tagName === 'TEXTAREA') return; // what the agent typed stays as it is, only the hint is translated
       if (root.tagName === 'INPUT' && /^(button|submit)$/.test(root.type)) root.value = tr(root.value);
       for (const c of root.childNodes) walk(c);
     };
@@ -185,7 +186,7 @@
     const payload = { ...body, ...(photo ? { photo } : {}), agent: S.agent, agent_id: session.user.id, at, day: tashToday(), uid };
     const { error } = await SB.from('crm_inbox').insert({ owner_id: S._owner, kind: 'agent', payload });
     if (error) throw new Error(/row-level|policy/i.test(error.message) ? 'Нет доступа — обновите кабинет и попробуйте ещё раз' : 'Не отправилось: ' + error.message);
-    return { ok: true };
+    return { ok: true, uid, at };
   }
   async function sendDone(t, comment, file) {
     if (SB) { await sbAct({ act: 'done', src: t.src, id: t.id, title: t.title || '', comment }, file); const m = marks(); m[markKey(t)] = new Date().toISOString(); store.set('mital_me_marks', m); return; }
@@ -202,6 +203,71 @@
   const chatBtn = () => (tgCab ? '<button class="btn gray" type="button" data-chat="1">💬 Чат с руководителем</button>' : S?.bot ? `<a class="btn gray" href="https://t.me/${esc(S.bot)}" target="_blank" rel="noopener">💬 Чат с руководителем</a>` : S?.boss ? `<a class="btn gray" href="https://t.me/${esc(S.boss)}" target="_blank" rel="noopener">💬 Написать руководителю</a>` : '');
   const search = () => { const i = $('#meQ'); if (i) i.oninput = () => { q = i.value; draw(); const j = $('#meQ'); j.focus(); j.setSelectionRange(j.value.length, j.value.length); }; };
 
+  // ---------- 🙋 Отпроситься (23.12.2026): leave, half a day, lateness, illness — with the reason ----------
+  // The owner's rule: to ask for leave means the day BEFORE (until S.disc.askBy). Later, or on the day itself, it is only a notice:
+  // the fine stays unless the manager takes it off. The page says so before sending; the CRM decides by the server's time (disc.js).
+  const ASK_T = { leave: ['🏠', 'Не выйду на работу'], half: ['🌗', 'Полдня'], late: ['⏰', 'Опоздаю'], sick: ['🤒', 'Болею'], family: ['👨‍👩‍👧', 'Семейное дело'], trip: ['🚗', 'Командировка'], other: ['✏️', 'Другое'] };
+  const dPlus = (d, n) => new Date(Date.parse(d + 'T12:00:00Z') + n * 864e5).toISOString().slice(0, 10);
+  // tomorrow; on Saturday — Monday (Sunday is a day off)
+  const nextWork = () => { const d = dPlus(tashToday(), 1); return new Date(d + 'T12:00:00Z').getUTCDay() === 0 ? dPlus(d, 1) : d; };
+  const askNew = () => ({ type: 'leave', from: nextWork(), to: '', time: '', part: '', note: '', other: false });
+  let ask = askNew(), askMsg = null, askBusy = false;
+  const inTime = from => { const n = new Date(Date.now() + 5 * 3600e3).toISOString(), eve = dPlus(from, -1); return n.slice(0, 10) < eve || (n.slice(0, 10) === eve && n.slice(11, 16) <= (S.disc?.askBy || '23:59')); };
+  // sent from this phone and not yet seen by the manager's CRM
+  const askSent = () => { const known = new Set((S.disc?.reqs || []).map(r => r.id)), l = (store.get('mital_me_reqs') || []).filter(r => !known.has(r.id) && Date.now() - Date.parse(r.at) < 7 * 864e5); store.set('mital_me_reqs', l); return l; };
+  function askDraw(body) {
+    const D = S.disc; if (!D) { body.innerHTML = panel('🙋 Отпроситься', '<p class="mut">Данных о дисциплине пока нет.</p>'); return; }
+    // «late» is known only to a new CRM and only with a login (the old auto-loader refuses it)
+    const types = (D.types || []).map(x => x.k).filter(k => ASK_T[k] && (k !== 'late' || SB)), A = ask, today = tashToday(), next = nextWork(), one = A.type === 'late' || A.type === 'half';
+    const early = inTime(A.from), chip = (attr, on, t) => `<button type="button" ${attr} aria-pressed="${on}" class="${on ? 'on' : ''}">${t}</button>`;
+    const plus = m => { const [h, mm] = (D.start || '08:45').split(':').map(Number), v = h * 60 + mm + m; return String(Math.floor(v / 60)).padStart(2, '0') + ':' + String(v % 60).padStart(2, '0'); };
+    const st = r => (r.st === 'ok' ? [r.adv === false ? '✓ без штрафа' : '✓ отпустили', 'pos'] : r.st === 'no' ? ['отказано', 'neg'] : r.st === 'seen' ? ['штраф остаётся', 'neg'] : ['ждёт ответа', 'mut']);
+    const list = [...askSent(), ...(D.reqs || [])];
+    body.innerHTML = panel('🙋 Отпроситься', `<div class="ask">
+        <div role="group" aria-label="Что случилось"><b>Что случилось</b><div class="chips">${types.map(k => chip(`data-at="${k}"`, k === A.type, `<span aria-hidden="true">${ASK_T[k][0]}</span> <span>${ASK_T[k][1]}</span>`)).join('')}</div></div>
+        <div role="group" aria-label="Когда"><b>Когда</b><div class="chips">${chip(`data-ad="${next}"`, !A.other && A.from === next, next === dPlus(today, 1) ? 'Завтра' : 'В понедельник')}${chip(`data-ad="${today}"`, !A.other && A.from === today, 'Сегодня')}${chip('data-ad="other"', A.other, one ? 'Другой день' : 'Другие дни')}</div>
+          ${A.other ? `<div class="ask-d"><label>${one ? 'День' : 'С'}<input id="akFrom" type="date" value="${A.from}" min="${dPlus(today, -3)}" max="${dPlus(today, 60)}"></label>${one ? '' : `<label>По<input id="akTo" type="date" value="${A.to || A.from}" min="${A.from}" max="${dPlus(A.from, 60)}"></label>`}</div>` : ''}</div>
+        ${A.type === 'late' ? `<div role="group" aria-label="На сколько"><b>На сколько</b><div class="chips">${[[30, '30 минут'], [60, '1 час'], [120, '2 часа'], [180, '3 часа']].map(([m, t]) => chip(`data-am="${plus(m)}"`, A.time === plus(m), t)).join('')}</div><label>Выеду на работу в<input id="akTime" type="time" value="${A.time}"></label></div>` : ''}
+        ${A.type === 'half' ? `<div role="group" aria-label="Какая половина дня"><b>Какая половина дня</b><div class="chips">${[['до обеда не буду', 'До обеда не буду'], ['после обеда уйду', 'После обеда уйду']].map(([v, t]) => chip(`data-ap="${v}"`, A.part === v, t)).join('')}</div></div>` : ''}
+        <label><b>Причина</b><textarea id="akNote" rows="3" maxlength="250" placeholder="Например: везу ребёнка к врачу">${esc(A.note)}</textarea></label>
+        <div class="ask-r ${early ? 'ok' : 'warn'}">${early ? '<b>Вы отпрашиваетесь заранее.</b><br><span>Дождитесь ответа руководителя. Пока ответа нет, это обычный рабочий день.</span>'
+          : `<b>Это уже не отпрашивание, а предупреждение.</b><br><span>Штраф остаётся, если руководитель его не снимет.</span><br><span>Отпрашиваться нужно накануне${D.askBy ? ' до' : ''}</span>${D.askBy ? ` <b>${esc(D.askBy)}</b>` : ''}`}</div>
+        <button class="btn" id="akGo" type="button" ${askBusy ? 'disabled' : ''}>${askBusy ? 'Отправляю…' : early ? 'Отпроситься' : 'Предупредить руководителя'}</button>
+        <p id="akMsg" class="${askMsg?.bad ? 'neg' : 'pos'}" role="status">${askMsg ? esc(askMsg.t) : ''}</p></div>`)
+      + panel('Мои заявки', list.length ? `<div class="cards">${list.map(r => { const [t, c] = st(r); return `<div class="ccard"><div class="top"><b><span>${esc(r.type)}</span>${r.time ? ` ${esc(r.time)}` : ''}</b><span class="${c}" style="font-weight:700">${t}</span></div><div class="meta"><span>${r.from === r.to ? dRu(r.from) : dm(r.from) + '–' + dRu(r.to)}</span><span>${esc(r.note)}</span></div></div>`; }).join('')}</div>` : '<p class="mut">Заявок пока нет.</p>');
+    const keep = () => { A.note = $('#akNote').value; if ($('#akTime')) A.time = $('#akTime').value; if ($('#akFrom') && $('#akFrom').value) { A.from = $('#akFrom').value; A.to = $('#akTo')?.value || ''; if (A.to && A.to < A.from) A.to = A.from; } }, re = () => { askMsg = null; draw(); };
+    const on = (sel, fn) => body.querySelectorAll(sel).forEach(b => b.onclick = () => { keep(); fn(b.dataset); re(); });
+    on('[data-at]', d => { A.type = d.at; if (d.at === 'late' || d.at === 'half') A.to = ''; });
+    on('[data-ad]', d => { A.other = d.ad === 'other'; if (!A.other) { A.from = d.ad; A.to = ''; } });
+    on('[data-ap]', d => { A.part = d.ap; });
+    body.querySelectorAll('[data-am]').forEach(b => b.onclick = () => { keep(); A.time = b.dataset.am; re(); });
+    for (const id of ['#akFrom', '#akTo', '#akTime']) if ($(id)) $(id).onchange = () => { keep(); re(); };
+    $('#akNote').oninput = () => { A.note = $('#akNote').value; };
+    $('#akGo').onclick = async () => {
+      keep(); const bad = t => { askMsg = { t, bad: 1 }; draw(); $('#akMsg').scrollIntoView({ block: 'nearest' }); }, note = A.note.trim();
+      if (A.type === 'late' && !A.time) return bad('Укажите, во сколько выедете');
+      if (A.type === 'late' && A.time <= (D.start || '08:45')) return bad('Это не опоздание: время не позже начала рабочего дня');
+      if (A.type === 'half' && !A.part) return bad('Выберите половину дня');
+      if (note.length < 3) return bad('Напишите причину');
+      const rec = { act: 'absreq', type: A.type, from: A.from, to: one ? A.from : A.to || A.from, note: A.type === 'half' ? `${A.part}: ${note}` : note, ...(A.type === 'late' ? { time: A.time } : {}) };
+      askBusy = true; askMsg = null; draw();
+      try {
+        const r = await storePost(rec), wasEarly = inTime(A.from);
+        if (r.uid) store.set('mital_me_reqs', [{ id: r.uid, at: r.at, type: ASK_T[A.type][1], time: rec.time || '', from: rec.from, to: rec.to, note: rec.note, st: 'new' }, ...askSent()]);
+        const told = SB ? await askTell(r.uid) : true; ask = askNew();
+        askMsg = { t: !told ? 'Заявка сохранена, но сообщение руководителю в Telegram не ушло. Напишите ему сами.' : wasEarly ? '✓ Отправлено. Ответ придёт в Telegram.' : '✓ Руководитель предупреждён. Ответ придёт в Telegram.', bad: !told };
+      } catch (e) { askMsg = { t: e.message || 'Не отправилось — проверьте интернет', bad: 1 }; }
+      askBusy = false; if (tab === 'ask') { draw(); $('#akMsg').scrollIntoView({ block: 'nearest' }); }
+    };
+  }
+  // a message to the manager in Telegram right away (edge function absence-notify): his CRM may be closed
+  async function askTell(uid) {
+    try {
+      const { data: { session } } = await SB.auth.getSession(), c = new AbortController(), t = setTimeout(() => c.abort(), 12000);
+      const r = await fetch(SB_URL + '/functions/v1/absence-notify', { method: 'POST', signal: c.signal, headers: { Authorization: 'Bearer ' + session.access_token, 'Content-Type': 'application/json' }, body: JSON.stringify({ act: 'new', uid }) }); clearTimeout(t);
+      return !!(await r.json()).told;
+    } catch { return false; }
+  }
 
   // ---------- store keeper's cabinet (role 'store'): the daily blind stock count ----------
   // The list has product names only. «Начать сверку» asks the auto-loader to keep LINKO «Всего» of this minute; the counts are kept on
@@ -677,7 +743,7 @@
       S.queue = (S.queue || []).map(x => (by.has(x.name) ? { ...x, debt: by.get(x.name).debt } : x)).filter(x => x.debt > 0 || (mine?.day === today && mine.m?.[x.name])); }
     $('#meName').textContent = S.agent;
     $('#meSub').innerHTML = `Период ${dm(S.period.from)} — ${dm(S.period.to)}${S.period.days_left != null ? ` · осталось <b>${S.period.days_left} дн.</b>` : ''}<br>${S.at && Date.now() - Date.parse(S.at) > 12 * 3600e3 ? '<b style="color:#f0b429">⚠ Данные давно не обновлялись — напишите руководителю, пусть откроет CRM.</b><br>' : ''}<span style="opacity:.75">Обновлено: план ${esc(hhmm(S.at))}${S.live?.debt ? ` · долги ${esc(hhmm(S.live.debt))}` : ''}${S.live?.stock ? ` · склад ${esc(hhmm(S.live.stock))}` : ''}</span>`;
-    document.querySelectorAll('[data-tab]').forEach(a => a.classList.toggle('on', a.dataset.tab === tab || (a.dataset.tab === 'more' && ['clients', 'contracts', 'stock', 'disc', 'chat'].includes(tab))));
+    document.querySelectorAll('[data-tab]').forEach(a => a.classList.toggle('on', a.dataset.tab === tab || (a.dataset.tab === 'more' && ['clients', 'contracts', 'stock', 'disc', 'ask', 'chat'].includes(tab))));
     const openN = (S.tasks || []).filter(isOpen).length; $('#meTaskN').textContent = openN ? `(${openN})` : '';
     if (tab !== 'chat') chatStop();
     if (tab === 'chat') {
@@ -703,7 +769,7 @@
     }
     // ---------- Ещё (phone): the sections that do not fit the bottom bar ----------
     if (tab === 'more') {
-      const L = [['clients', '👥', 'Мои клиенты'], ['contracts', '📄', 'Договоры'], ['stock', '📦', 'Склад'], ['disc', '⏰', 'Дисциплина'], ['chat', '💬', 'Чат с руководителем']];
+      const L = [...(S.disc ? [['ask', '🙋', 'Отпроситься']] : []), ['clients', '👥', 'Мои клиенты'], ['contracts', '📄', 'Договоры'], ['stock', '📦', 'Склад'], ['disc', '⏰', 'Дисциплина'], ['chat', '💬', 'Чат с руководителем']];
       body.innerHTML = `<div class="cards">${L.map(([k, ic, t]) => `<a class="ccard" href="#" data-go="${k}" style="display:flex;align-items:center;gap:12px;text-decoration:none;color:inherit;font-weight:600"><span style="font-size:26px">${ic}</span>${t}</a>`).join('')}
         <a class="ccard" href="${ACADEMY}" target="_blank" rel="noopener" style="display:flex;align-items:center;gap:12px;text-decoration:none;color:inherit;font-weight:600"><span style="font-size:26px">🎓</span>MITAL Akademiya</a>
         ${SB ? '<a class="ccard" href="#" data-ai="1" style="display:flex;align-items:center;gap:12px;text-decoration:none;color:inherit;font-weight:600"><span style="font-size:26px">🤖</span>Мой ассистент JUMAVOY</a>' : ''}</div>
@@ -711,6 +777,7 @@
       bindExtras(body);
       return;
     }
+    if (tab === 'ask') { askDraw(body); return; }
     // ---------- Оплаты: who must pay and when (spec orders by parts, contracts by month, promises) ----------
     if (tab === 'cal') {
       const C = S.cal || [], t0 = tashToday(), KIND = { spec: ['Спец · разовый договор', 'warn'], ct: ['Договор', 'info'], prom: ['Обещание', 'good'] };
@@ -801,7 +868,13 @@
       return;
     }
     if (tab === 'main') {
-      const t = S.disc?.today, top = S.clients.filter(c => c.debt > 0 && (c.promise || c.pool > c.paid)).slice(0, 10), t0 = tashToday();
+      // the cabinet may have been made yesterday (the manager's CRM is closed since): «today» of that day is not today's; what was
+      // allowed for today is known from the requests and marks
+      const MARK = { absent: 'Невыход', leave: 'Отсутствие на день', half: 'Полдня', halfbad: 'Полдня без причины', sick: 'Больничный', trip: 'Командировка', family: 'Семейные обстоятельства', vac: 'Отпуск', off: 'Выходной', other: 'Другая причина', free: 'Свободный график' };
+      const dayOf = v => (v ? new Date(Date.parse(v) + 5 * 3600e3).toISOString().slice(0, 10) : ''), mk = S.disc?.marks?.[tashToday()];
+      const t = [S.at, S.live?.disc].some(v => dayOf(v) === tashToday()) ? S.disc?.today : MARK[mk] ? { st: MARK[mk] } : null;
+      const startT = (S.disc?.reqs || []).filter(r => r.time && r.st === 'ok' && r.from === tashToday()).map(r => r.time).concat(S.disc?.start || '').sort().at(-1); // agreed to come later
+      const top = S.clients.filter(c => c.debt > 0 && (c.promise || c.pool > c.paid)).slice(0, 10), t0 = tashToday();
       // the pace of the period: how much of the plan should be done by today (days passed / days in the period)
       const total = S.period.from && S.period.to ? Math.round((Date.parse(S.period.to) - Date.parse(S.period.from)) / 864e5) + 1 : 0;
       const passed = total && S.period.days_left != null ? Math.min(total, Math.max(1, total - S.period.days_left)) : 0, pace = total ? passed / total : null;
@@ -818,19 +891,19 @@
         (() => { const L = (S.cal || []).filter(x => x.d === t0 && x.st !== 'paid'), s = L.reduce((t, x) => t + x.s, 0); return L.length ? `<li>📅 Сегодня по графику должны заплатить <b>${L.length}</b> клиентов на <b>${$$(s)}</b> — <a href="#" data-go="cal">кто именно</a></li>` : ''; })(),
         cqLeft ? `<li>💰 Очередь сбора: <b>${cqLeft}</b> должников — <a href="#" data-go="collect">открыть и отметить результат</a></li>` : '',
         openT.length ? `<li>✅ Открытых заданий: <b>${openT.length}</b>${openT.some(x => x.overdue) ? ' <b class="neg">есть просроченные</b>' : ''} — <a href="#" data-go="tasks">открыть</a></li>` : '',
-        S.disc && !t?.first && !t?.st && !S.disc.skip && !S.disc.free ? `<li>⏰ ${S.disc.gps ? 'Выехать из дома (по GPS) — до' : 'Первый фотоотчёт в LINKO — до'} <b>${esc(S.disc.start)}</b>, иначе штраф ${f0(S.disc.rate)} сум за минуту</li>` : '',
+        S.disc && !t?.first && !t?.st && !S.disc.skip && !S.disc.free ? `<li>⏰ ${S.disc.gps ? 'Выехать из дома (по GPS) — до' : 'Первый фотоотчёт в LINKO — до'} <b>${esc(startT)}</b>, иначе штраф ${f0(S.disc.rate)} сум за минуту</li>` : '',
       ].filter(Boolean);
       // the next place in the leaderboard: the gap in % of the plan, in dollars of sales
       const prev = me && me.place > 1 ? S.board.find(b => b.place === me.place - 1) : null, gap = prev ? ((prev.sold ?? 0) + (prev.paid ?? 0)) - ((me.sold ?? 0) + (me.paid ?? 0)) : 0;
       body.innerHTML = `${S.day && (k.plan || k.pool) ? panel('📈 Темп периода', paceRow('Продажи', k.sold, k.plan, S.day.sell, 'продать') + paceRow('Сбор', k.paid, k.pool, S.day.collect, 'собрать'), pace != null ? `Прошло ${passed} из ${total} дн. Чёрная черта — где нужно быть сегодня, чтобы закрыть план к ${dm(S.period.to)}.` : '') : ''}
         ${todo.length ? panel('📋 Что сделать сегодня', `<ul class="todo">${todo.join('')}</ul>`) : ''}
-        ${chatBtn() ? `<div class="bar" style="margin-bottom:12px">${chatBtn()}</div>` : ''}
+        <div class="bar" style="margin-bottom:12px">${S.disc ? '<button class="btn" type="button" data-go="ask">🙋 Отпроситься</button>' : ''}${chatBtn()}</div>
         <div class="kpis">
         ${tile('Продано', $$(k.sold), k.plan ? `план ${$$(k.plan)} · ${pctT(sp)}` : 'план не задан', sp === null ? '' : sp >= 100 ? 'good' : '')}
         ${tile('Собрано', $$(k.paid), k.pool ? `пул ${$$(k.pool)} · ${pctT(cp)} · осталось ${$$(Math.max(0, k.pool - k.paid))}` : 'пул не задан', cp === null ? '' : cp >= 100 ? 'good' : '')}
         ${tile('Долг ваших клиентов', $$(k.debt), `должников ${f0(k.debtors)}`, k.debt ? 'warn' : '')}
         ${tile('Место в рейтинге', me ? `${me.place} из ${S.board.length}` : '—', prev ? `до ${prev.place}-го места: +${Math.max(1, Math.ceil(gap))} п.п.${k.plan ? ` (≈ ${$$(Math.max(1, Math.ceil(gap)) * k.plan / 100)} продаж)` : ''}` : me?.place === 1 ? 'вы лидер — держите темп 💪' : 'по % плана продаж и сбора', me?.place === 1 ? 'good' : '')}
-        ${S.disc ? tile('Сегодня', t?.first ? `${t.gps ? 'выехали в' : 'отчёт в'} ${esc(t.first)}` : t?.st ? esc(t.st) : S.disc.gps ? 'ещё не выехали' : 'нет отчёта', t?.late ? `опоздание ${t.late} мин · штраф ${f0(t.late * S.disc.rate)} сум` : t?.st ? (t.st === 'Невыход' ? 'отмечен невыход на работу' : 'без штрафа за опоздание') : t?.first ? 'вовремя ✓' : `${S.disc.gps ? 'выезд по GPS до' : 'первый фотоотчёт до'} ${esc(S.disc.start)}`, t?.late || t?.st === 'Невыход' ? 'bad' : t?.first || t?.st ? 'good' : 'warn') : ''}
+        ${S.disc ? tile('Сегодня', t?.first ? `${t.gps ? 'выехали в' : 'отчёт в'} ${esc(t.first)}` : t?.st ? esc(t.st) : S.disc.gps ? 'ещё не выехали' : 'нет отчёта', t?.late ? `опоздание ${t.late} мин · штраф ${f0(t.late * S.disc.rate)} сум` : t?.st ? (t.st === 'Невыход' ? 'отмечен невыход на работу' : 'без штрафа за опоздание') : t?.first ? 'вовремя ✓' : `${S.disc.gps ? 'выезд по GPS до' : 'первый фотоотчёт до'} ${esc(startT)}`, t?.late || t?.st === 'Невыход' ? 'bad' : t?.first || t?.st ? 'good' : 'warn') : ''}
         ${S.disc ? tile('Штрафы за период', f0(S.disc.fine) + ' сум', `опозданий ${S.disc.late} · ${S.disc.minutes} мин`, S.disc.fine ? 'bad' : 'good') : ''}
         ${tile('АКБ / ОКБ', `${k.akb} / ${k.okb}`, 'активные / все клиенты')}</div>
         ${S.pay ? panel(`💰 Зарплата за ${esc(S.pay.label)}`, `<table style="width:100%">${S.pay.lines.map(([a, b]) => `<tr><td>${esc(a)}</td><td class="n" style="white-space:nowrap">${esc(b)}</td></tr>`).join('')}<tr><td><b>К выплате</b></td><td class="n"><b>${f0(S.pay.total)} сум</b></td></tr></table>${S.pay.voucher ? `<p class="pos" style="margin:8px 0 0">🎁 Ваучер в ресторан на ${f0(S.pay.voucher)} сум — поздравляем!</p>` : ''}`, 'Расчёт руководителя за закрытый месяц') : ''}
@@ -895,29 +968,12 @@
       const cal = s => { const lead = (new Date(s.days[0].day + 'T12:00:00').getDay() + 6) % 7;
         return `<div style="display:grid;grid-template-columns:repeat(7,1fr);gap:4px;text-align:center;font-size:12px">${['пн', 'вт', 'ср', 'чт', 'пт', 'сб', 'вс'].map(w => `<div class="mut">${w}</div>`).join('')}${'<div></div>'.repeat(lead)}${s.days.map(x => `<div data-tip="${esc(dRu(x.day) + (x.tip ? ' · ' + x.tip : ''))}" style="border:1px solid var(--line,#ddd);border-radius:8px;padding:4px 2px;min-height:40px;cursor:pointer;${x.day === t0 ? 'outline:2px solid var(--oil,#f2b01e);' : ''}"><div class="mut" style="font-size:10px">${Number(x.day.slice(8))}</div><div style="${toneCss[x.tone] || ''}">${esc(x.code)}</div></div>`).join('')}</div>
           <p class="mut" id="calTip" style="min-height:1.2em;margin:8px 0 0"></p>`; };
-      const types = D?.types || [];
       body.innerHTML = D ? `${D.skip ? '<p class="mut">Вы не учитываетесь в дисциплине: штрафов и замечаний нет.</p>' : ''}<div class="kpis">${tile('Штрафы за период', f0(D.fine) + ' сум', `${D.minutes} мин опозданий · ${f0(D.rate)} сум за минуту`, D.fine ? 'bad' : 'good')}${tile('Опозданий', f0(D.late), `${D.gps ? 'выезд по GPS до' : 'первый фотоотчёт до'} ${esc(D.start)}`, D.late ? 'warn' : 'good')}${tile('Невыходов', D.absent ? half(D.absent) : '0', D.autoAbs ? `нет отчёта до ${esc(D.autoAbs)} — невыход` : '', D.absent ? 'bad' : 'good')}${D.end ? tile('Ранний уход', f0(D.early || 0), `последний отчёт раньше ${esc(D.end)}`, D.early ? 'warn' : 'good') : ''}${tile('Маршрут', D.route != null ? Math.round(D.route * 100) + '%' : '—', 'визитов из плана за период')}</div>
         ${D.sheet ? panel('Табель за период (16–15)', cal(D.sheet) + `<p class="mut" style="margin:6px 0 0">Явка ${half(D.sheet.worked)} дн. · опозданий ${D.sheet.late} · ранний уход ${D.sheet.early} · невыходов ${half(D.sheet.absent)}</p>`, 'Я — на работе, О15 — опоздание 15 мин, Я↓ — ушли раньше, Н — невыход (Н* — нет отчёта, автоматически), ½ — полдня, Б — больничный, К — командировка, О — отпросились, С — семейные обстоятельства, ОТ — отпуск, В — выходной, Д — другая причина. Нажмите на день — подробности.') : ''}
-        ${types.length ? panel('📝 Отсутствие', `<div style="display:grid;gap:8px">
-            <label>Что<select id="arType" style="width:100%">${types.map(x => `<option value="${x.k}">${esc(x.t)}</option>`).join('')}</select></label>
-            <div style="display:flex;gap:8px"><label style="flex:1">С<input id="arFrom" type="date" value="${t0}" style="width:100%"></label><label style="flex:1">По<input id="arTo" type="date" value="${t0}" style="width:100%"></label></div>
-            <label>Причина<textarea id="arNote" rows="2" maxlength="300" style="width:100%" placeholder="Например: температура, справка будет; поездка на склад в Ташкент"></textarea></label>
-            <button class="btn" id="arSend" type="button">Отправить руководителю</button><p id="arMsg" class="mut" style="margin:0"></p></div>
-          ${(D.reqs || []).length ? `<div class="tscroll" style="margin-top:10px"><table><thead><tr><th>Заявка</th><th>Дни</th><th>Ответ</th></tr></thead><tbody>${D.reqs.map(q => `<tr><td>${esc(q.type)}${q.note ? `<div class="mut" style="font-size:12px">${esc(q.note)}</div>` : ''}</td><td>${q.from === q.to ? dm(q.from) : dm(q.from) + '–' + dm(q.to)}</td><td class="${q.st === 'ok' ? 'pos' : q.st === 'no' ? 'neg' : 'mut'}">${q.st === 'ok' ? '✓ подтверждена' : q.st === 'no' ? 'отклонена' : 'ждёт ответа'}</td></tr>`).join('')}</tbody></table></div>` : ''}`,
-          'Заранее или в тот же день: руководитель подтвердит — день отметится в табеле без штрафа. Ответ придёт в Telegram.') : ''}
+        <div class="bar"><button class="btn" type="button" data-go="ask">🙋 Отпроситься</button></div>
         ${panel('По дням', `<div class="tscroll"><table><thead><tr><th>День</th><th>${D.gps ? 'Начало дня' : 'Первый отчёт'}</th><th class="n">Опоздание</th><th class="n">Штраф</th><th class="n">Визиты</th></tr></thead><tbody>${D.days.slice().reverse().map(x => `<tr><td>${dRu(x.day)}</td><td class="${x.late || /^Невыход|без причины/.test(x.st) ? 'neg' : ''}">${esc(x.first || '')}${x.gps ? ' <small class="mut">GPS</small>' : ''}${x.st ? `${x.first ? ' · ' : ''}<b>${esc(x.st)}</b>` : x.first ? '' : x.plan ? 'нет отчёта' : '—'}${x.early ? ` <small class="neg">· ушли раньше на ${x.early} мин</small>` : ''}${x.note ? `<div class="mut" style="font-size:12px">${esc(x.note)}</div>` : ''}</td><td class="n">${x.late ? x.late + ' мин' : x.first ? '✓' : ''}</td><td class="n ${x.late ? 'neg' : ''}">${x.late ? f0(x.late * D.rate) + ' сум' : ''}</td><td class="n">${x.plan ? `${x.done}/${x.plan}` : ''}</td></tr>`).join('')}</tbody></table></div>`)}` : '<p class="mut">Данных о дисциплине пока нет.</p>';
       if (D) {
         body.querySelectorAll('[data-tip]').forEach(c => c.onclick = () => { const t = $('#calTip'); if (t) t.textContent = c.dataset.tip; });
-        const send = $('#arSend');
-        if (send) send.onclick = async () => {
-          const msg = $('#arMsg'), from = $('#arFrom').value, to = $('#arTo').value || from, note = $('#arNote').value.trim();
-          if (!from || to < from) { msg.className = 'neg'; msg.textContent = 'Проверьте даты'; return; }
-          if (!note) { msg.className = 'neg'; msg.textContent = 'Напишите причину'; return; }
-          send.disabled = true; msg.className = 'mut'; msg.textContent = 'Отправляю…';
-          try { await storePost({ act: 'absreq', type: $('#arType').value, from, to, note }); msg.className = 'pos'; msg.textContent = '✓ Заявка отправлена руководителю. Ответ придёт в Telegram.'; $('#arNote').value = ''; }
-          catch (e) { msg.className = 'neg'; msg.textContent = e.message; }
-          finally { send.disabled = false; }
-        };
       }
     }
   }

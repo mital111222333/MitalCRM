@@ -54,7 +54,7 @@ const AC = {
     const days = disc ? disc.days.map(dd => { const x = DS.cfg().days[dd]?.[agent], e = DS.eff(dd, agent, x); return { day: dd, ...(x || {}), st: e.st, auto: e.auto }; }).filter(x => x.first || x.plan || DS.away(x.st) || DS.half(x.st)).map(x => ({ day: x.day, first: DS.begin(x.day, agent, x).t, gps: DS.begin(x.day, agent, x).src === 'gps' ? 1 : 0, late: DS.late(x.day, agent, x, disc.start), early: DS.earlyMin(x.day, agent, x), plan: x.plan || 0, done: x.done || 0, st: x.st && x.st !== 'free' ? DS.ST[x.st].t + (x.auto ? ' (авто)' : '') : '', note: DS.cfg().notes[x.day]?.[agent] || '' })) : [];
     // the attendance sheet of this month (the same codes as in the CRM) and the agent's own requests
     const sheet = disc ? (() => { const s = DS.sheet(DS.periodOf(t0)), row = s.rows.find(x => x.agent === agent); return row ? { month: s.month, days: s.days.map((dd, i) => ({ day: dd, code: row.cells[i].code, tone: row.cells[i].tone, tip: row.cells[i].tip })), worked: row.worked, late: row.late, early: row.early, absent: row.absent } : null; })() : null;
-    const reqs = disc ? Object.entries(DS.cfg().req).filter(([, q]) => q.agent === agent).map(([id, q]) => ({ id, type: DS.ST[q.type]?.t || q.type, from: q.from, to: q.to, note: q.note || '', st: q.st, at: q.at })).sort((p, q) => String(q.at).localeCompare(String(p.at))).slice(0, 15) : [];
+    const reqs = disc ? Object.entries(DS.cfg().req).filter(([, q]) => q.agent === agent).map(([id, q]) => ({ id, type: DS.reqType(q.type), time: q.time || '', adv: DS.adv(q), from: q.from, to: q.to, note: q.note || '', st: q.st, at: q.at })).sort((p, q) => String(q.at).localeCompare(String(p.at))).slice(0, 15) : [];
     // statuses of today and the days ahead + the permanent free schedule: the auto-loader (autolinko.gs) does not fine such a day
     const marks = disc ? Object.fromEntries(Object.keys(DS.cfg().abs).filter(dd => dd >= t0 && DS.cfg().abs[dd][agent]).map(dd => [dd, DS.cfg().abs[dd][agent]])) : {}, tSt = disc ? DS.status(t0, agent) : '';
     const money = await AC.money(agent).catch(e => { console.warn('cabinet: calendar / contracts', e); return null; });
@@ -76,7 +76,7 @@ const AC = {
       // the pay slip of the last closed month (pay.js «Закрыть месяц»)
       pay: CRMLocal.ext().pay?.slips?.[agent] || null,
       disc: disc ? { gps: DS.byGps(t0), start: disc.startTxt, rate: disc.rate, today: today || tSt ? { first: DS.begin(t0, agent, today).t, gps: DS.begin(t0, agent, today).src === 'gps' ? 1 : 0, late: DS.late(t0, agent, today, disc.start), st: tSt ? DS.ST[tSt].t : '' } : null, marks, free: !!DS.cfg().free[agent], skip: !!DS.cfg().skip[agent], end: DS.cfg().end || '', autoAbs: DS.cfg().autoAbs || '',
-        absent: r?.absent || 0, late: r?.late || 0, minutes: r?.lateMin || 0, fine: r?.fine || 0, early: r?.early || 0, route: r?.route ?? null, days, sheet, reqs, types: DS.REQ.map(k => ({ k, t: DS.ST[k].t })) } : null,
+        absent: r?.absent || 0, late: r?.late || 0, minutes: r?.lateMin || 0, fine: r?.fine || 0, early: r?.early || 0, route: r?.route ?? null, days, sheet, reqs, askBy: DS.cfg().askBy || '', types: DS.REQ.map(k => ({ k, t: DS.reqType(k) })) } : null,
       // branch: the LINKO warehouse number of this warehouse, so the auto-loader can put fresh stock in (autolinko.gs live_)
       stock: wh ? { warehouse: wh, at: whUp, branch: Object.keys(CRMLocal.ext().linkoBranch || {}).find(b => CRMLocal.ext().linkoBranch[b] === wh) || null, items } : null,
     };
@@ -227,7 +227,9 @@ const AC = {
   norm: s => String(s || '').toLowerCase().replace(/[’ʻʼ`´‘]/g, "'").replace(/\s+/g, ' ').trim(),
   async publishDb({ force = false } = {}) {
     const sb = window.AUTH?.sb, me = window.AUTH?.profile;
-    if (!sb || !me || ['agent', 'store'].includes(me.role) || window.CLOUD?.gate?.() || AC._busyDb) return { n: 0 };
+    if (!sb || !me || ['agent', 'store'].includes(me.role) || window.CLOUD?.gate?.()) return { n: 0 };
+    // busy: once more after this run, or an answer given meanwhile would not reach the agent
+    if (AC._busyDb) { AC._againDb = { force: force || !!AC._againDb?.force }; return { n: 0 }; }
     AC._busyDb = true;
     try {
       const want = await AC.ownPeople('agent');
@@ -252,13 +254,14 @@ const AC = {
         AC._lastDb[p.id] = key; n++;
       }
       return { n, missing };
-    } finally { AC._busyDb = false; }
+    } finally { AC._busyDb = false; const a = AC._againDb; AC._againDb = null; if (a) AC.publishDb(a).catch(e => console.warn('agent cabinets (database)', e)); }
   },
 
   // write every enabled agent's file (only when it changed); returns how many were written
   async publish({ force = false } = {}) {
     const c = AC.cloud(), A = AC.cfg(), on = Object.entries(A.agents).filter(([, v]) => v.on && v.code);
-    if (!c || !on.length || AC._busy) return 0;
+    if (!c || !on.length) return 0;
+    if (AC._busy) { AC._again = { force: force || !!AC._again?.force }; return 0; }
     AC._busy = true;
     try {
       const d = await REP.load(); if (d.empty) return 0;
@@ -275,7 +278,7 @@ const AC = {
       }
       A.publishedAt = new Date().toISOString(); // not a reason to sync the whole state: saved with the next real change
       return n;
-    } finally { AC._busy = false; }
+    } finally { AC._busy = false; const a = AC._again; AC._again = null; if (a) AC.publish(a).catch(e => console.warn('agent cabinets', e)); }
   },
   async revoke(code, agent) {
     const c = AC.cloud(); if (!c) return;
