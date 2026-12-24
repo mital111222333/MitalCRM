@@ -6,6 +6,7 @@ const WH_TABS = [['wh', 'Обзор'], ['whstock', 'Остатки'], ['whlow', 
 const WH_STATUS = { out: ['crit', '✕', 'Закончился'], blocked: ['serious', '⊘', 'Всё в резерве'], low: ['warn', '▼', 'Мало'], soon: ['warn', '◔', 'Скоро закончится'], ok: ['good', '✓', 'В норме'] };
 const whPill = s => UI.pill(WH_STATUS[s][0], WH_STATUS[s][2], WH_STATUS[s][1]);
 const whEnc = encodeURIComponent;
+const whMain = name => /ташкент/i.test(name); // the main warehouse: only what is free to order is shown, and it does not hide a shortage in the branches
 // goods no longer brought in (Сверка складов → «Не считать», e.g. MATTEX) are left out of the stock, «what is running out» and movement lists
 async function whApi(url) {
   const d = await api(url), skip = typeof WC !== 'undefined' ? i => WC.skipped(i) : () => false;
@@ -89,7 +90,7 @@ EXT_PAGES.wh = async el => {
       ${UI.tile('Позиций в наличии', UI.fmt0(inStock), { sub: `из ${UI.fmt0(st.items.length)} в каталоге` })}
       ${UI.tile('Всего единиц', UI.fmt0(S('total')), { sub: `доступно ${UI.fmt0(S('available'))} · резерв ${UI.fmt0(S('reserved'))}`, hint: 'Всего товаров по всем складам' })}
       ${value > 0 ? UI.tile('Стоимость остатка', UI.fmt0(value), { sub: 'по себестоимости' }) : ''}
-      ${UI.tile('Закончилось', c.out || 0, { tone: c.out ? 'bad' : '', sub: c.blocked ? `ещё ${c.blocked} — всё в резерве` : 'товары без остатка' })}
+      ${UI.tile('Закончилось', c.out || 0, { tone: c.out ? 'bad' : '', sub: c.blocked ? `ещё ${c.blocked} — всё в резерве` : 'товары без остатка в филиалах' })}
       ${UI.tile('Мало', c.low || 0, { tone: c.low ? 'warn' : '', sub: `остаток ≤ ${low.settings.low} шт.` })}
       ${UI.tile('Скоро закончатся', c.soon || 0, { tone: c.soon ? 'warn' : '', sub: `хватит менее ${low.settings.cover} дн.` })}
       ${moved ? UI.tile('Расход за период', UI.fmt0(mv.totals.out), { sub: `приход ${UI.fmt0(mv.totals.in)} · снимков ${mv.snapshots}` }) : ''}</div>
@@ -112,7 +113,7 @@ EXT_PAGES.whstock = async el => {
   const latest = whLatest(st), body = whShell(el, 'whstock', latest ? `Данные на ${UI.dateRu(latest)}${whNewest(st)}` : 'Нет загруженных остатков');
   if (!latest) return whEmpty(body, st);
   const stat = new Map(low.items.map(i => [i.art, i])), uniq = k => [...new Set(st.items.map(i => i[k]).filter(Boolean))].sort();
-  const S = whStockState, withData = st.warehouses.filter(w => w.upload);
+  const S = whStockState, withData = st.warehouses.filter(w => w.upload), main = withData.find(w => whMain(w.name));
   if (!withData.some(w => w.name === S.wh)) S.wh = '';
   const ups = CRMLocal.engine.getState().wh.uploads || [], flow = Object.fromEntries(withData.map(w => [w.name, WHP.flow(ups, w.name)]));
   body.innerHTML = `<div class="kpis" id="whSum"></div>
@@ -122,32 +123,39 @@ EXT_PAGES.whstock = async el => {
     <select id="stt"><option value="">Любой статус</option>${Object.entries(WH_STATUS).map(([k, v]) => `<option value="${k}" ${k === S.status ? 'selected' : ''}>${v[2]}</option>`).join('')}</select>
     <select id="mv" aria-label="Продажи"><option value="">Любые продажи</option>${Object.entries(WHP.MOVES).map(([k, v]) => `<option value="${k}" ${k === S.mv ? 'selected' : ''}>${v}</option>`).join('')}</select>
     <label class="chk"><input type="checkbox" id="zero" ${S.zero ? 'checked' : ''}> Показать без остатка</label><button class="btn gray" id="csv">Скачать CSV</button></div>
-    <div class="scroll"><table id="mx"></table></div><p class="mut" style="margin:10px 2px">Жёлтая метка — остаток не больше порога («мало», сейчас ≤ ${st.settings.low} шт.; порог меняется на вкладке «Что заканчивается» или у каждого товара отдельно). Под числом — резерв.<br>Сумма — весь товар на складе вместе с резервом × цена по прайсу, без скидок (MITANOL от ${UI.dateRu(WHP.DATES.MITANOL)}, остальные бренды от ${UI.dateRu(WHP.DATES['LIMAN OIL'])}). «Не продаётся» — остаток склада не уменьшался; недавний приход (меньше 30 дней) сюда не попадает.</p>`;
+    <div class="scroll"><table id="mx"></table></div><p class="mut" style="margin:10px 2px">Жёлтая метка — остаток не больше порога («мало», сейчас ≤ ${st.settings.low} шт.; порог меняется на вкладке «Что заканчивается» или у каждого товара отдельно). Под числом — резерв: товар ещё на складе, но уже в заказах. По Ташкенту показано только доступное.<br>Сумма — доступный товар (без резерва) × цена по прайсу, без скидок (MITANOL от ${UI.dateRu(WHP.DATES.MITANOL)}, остальные бренды от ${UI.dateRu(WHP.DATES['LIMAN OIL'])}). «Не продаётся» — остаток склада не уменьшался; недавний приход (меньше 30 дней) сюда не попадает.</p>`;
   let list = [];
   const draw = () => {
     S.q = $('#q', body).value; S.brand = $('#brand', body).value; S.type = $('#type', body).value; S.status = $('#stt', body).value; S.mv = $('#mv', body).value; S.zero = $('#zero', body).checked;
     const q = S.q.toLowerCase();
     // the filters without the branch: the three sums on top always show every branch; a cell counts when it fits the «Продажи» filter
     const fits = (i, w) => (i.cells[w.name]?.total || 0) > 0 && WHP.is(flow[w.name].get(i.art), S.mv);
-    const base = st.items.filter(i => (!q || (i.name + i.art).toLowerCase().includes(q)) && (!S.brand || i.brand === S.brand) && (!S.type || i.type === S.type) && (!S.status || stat.get(i.art)?.status === S.status));
-    const sumOf = whs => { const r = { usd: 0, pcs: 0, pos: 0, noPrice: 0 }; for (const i of base) { const n = whs.reduce((a, w) => a + (fits(i, w) ? i.cells[w.name].total : 0), 0), p = WHP.of(i.art); if (!n) continue; r.pos++; r.pcs += n; if (p === null) r.noPrice++; else r.usd += n * p; } return r; };
+    const free = (i, w) => (fits(i, w) ? Math.max(0, i.cells[w.name].available) : 0); // «Доступно» of LINKO: without the goods of orders already placed
+    // with one warehouse chosen the status of Tashkent is its own; the shortage report («Что заканчивается») covers only the branches
+    const mainOnly = !!S.wh && whMain(S.wh), statusOf = i => {
+      if (!mainOnly) return stat.get(i.art)?.status;
+      const a = i.cells[S.wh]?.available || 0; return a <= 0 ? ((i.cells[S.wh]?.total || 0) > 0 ? 'blocked' : 'out') : a <= (i.min ?? st.settings.low) ? 'low' : 'ok';
+    };
+    const base = st.items.filter(i => (!q || (i.name + i.art).toLowerCase().includes(q)) && (!S.brand || i.brand === S.brand) && (!S.type || i.type === S.type) && (!S.status || statusOf(i) === S.status));
+    const sumOf = whs => { const r = { usd: 0, pcs: 0, pos: 0, noPrice: 0 }; for (const i of base) { const n = whs.reduce((a, w) => a + free(i, w), 0), p = WHP.of(i.art); if (!n) continue; r.pos++; r.pcs += n; if (p === null) r.noPrice++; else r.usd += n * p; } return r; };
     const filtered = q || S.brand || S.type || S.status || S.mv;
-    const tile = (key, label, whs) => { const r = sumOf(whs), on = S.wh === key; return `<button type="button" class="tile" data-wh="${esc(key)}" aria-pressed="${on}" style="text-align:left;cursor:pointer;${on ? 'border-color:var(--brand);box-shadow:0 0 0 2px var(--brand-100)' : ''}"><div class="tl">${esc(label)}</div><div class="tv">${WHP.usd(r.usd)}</div><div class="ts">${UI.fmt0(r.pcs)} шт. · ${r.pos} поз.${r.noPrice ? ` · без цены: ${r.noPrice}` : ''}</div></button>`; };
+    const tile = (key, label, whs) => { const r = sumOf(whs), on = S.wh === key; return `<button type="button" class="tile" data-wh="${esc(key)}" aria-pressed="${on}" style="text-align:left;cursor:pointer;${on ? 'border-color:var(--brand);box-shadow:0 0 0 2px var(--brand-100)' : ''}"><div class="tl">${esc(label)}</div><div class="tv">${WHP.usd(r.usd)}</div><div class="ts">доступно ${UI.fmt0(r.pcs)} шт. · ${r.pos} поз.${r.noPrice ? ` · без цены: ${r.noPrice}` : ''}</div></button>`; };
     $('#whSum', body).innerHTML = tile('', filtered ? 'Все склады · по фильтру' : 'Все склады', withData) + withData.map(w => tile(w.name, w.name, [w])).join('');
     body.querySelectorAll('[data-wh]').forEach(b => b.onclick = () => { S.wh = b.dataset.wh; draw(); });
     const shown = S.wh ? withData.filter(w => w.name === S.wh) : st.warehouses;
-    list = base.map(i => { const p = WHP.of(i.art), n = shown.reduce((a, w) => a + (w.upload && fits(i, w) ? i.cells[w.name].total : 0), 0); return { ...i, price: p, pcs: n, usd: p === null ? null : n * p }; })
-      .filter(i => i.pcs > 0 || (!S.mv && (S.zero || stat.get(i.art)?.status === 'out')));
+    list = base.map(i => { const p = WHP.of(i.art), n = shown.reduce((a, w) => a + (w.upload ? free(i, w) : 0), 0); return { ...i, price: p, pcs: n, usd: p === null ? null : n * p }; })
+      .filter(i => i.pcs > 0 || (!S.mv && (S.zero || (!mainOnly && statusOf(i) === 'out'))) || (!mainOnly && shown.some(w => w.upload && !whMain(w.name) && fits(i, w)))); // in Tashkent only what can be ordered now
     if (S.mv) list.sort((a, b) => (b.usd ?? -1) - (a.usd ?? -1)); // the most money lying idle first
     const avail = i => shown.reduce((a, w) => a + (i.cells[w.name]?.available || 0), 0);
     $('#mx', body).innerHTML = `<thead><tr><th>Товар</th>${shown.map(w => `<th class="n">${esc(w.name)}<br><small>${w.upload ? UI.dateRu(w.upload.taken_at) + (whTime(w.upload) ? ' ' + whTime(w.upload) : '') : 'нет данных'}</small></th>`).join('')}<th class="n">Всего доступно</th><th class="n">Цена, $</th><th class="n">Сумма, $</th><th>Статус</th></tr></thead><tbody>${list.length ? list.map((i, k) => {
-      const s = stat.get(i.art), min = i.min ?? st.settings.low;
+      const s = statusOf(i), min = i.min ?? st.settings.low;
       return `<tr class="row" data-k="${k}"><td>${esc(i.name)}<br><small>${esc(i.art)} · ${esc(i.brand)}${i.type ? ' · ' + esc(i.type) : ''}</small></td>${shown.map(w => {
         const c = i.cells[w.name]; if (!c) return `<td class="n mut">${w.upload ? '0' : '—'}</td>`;
         if (c.total === 0) return '<td class="n mut">0</td>';
+        if (whMain(w.name)) return c.available > 0 ? `<td class="n"${S.mv && !fits(i, w) ? ' style="opacity:.45"' : ''}>${UI.fmt0(c.available)}${S.mv ? `<br><small>${WHP.note(flow[w.name]?.get(i.art))}</small>` : ''}</td>` : '<td class="n mut">0</td>';
         const cls = c.available <= 0 ? 'crit' : c.available <= min ? 'warn' : '';
         return `<td class="n"${S.mv && !fits(i, w) ? ' style="opacity:.45"' : ''}>${cls ? UI.pill(cls, UI.fmt0(c.available), c.available <= 0 ? '⊘' : '▼') : UI.fmt0(c.available)}${c.reserved ? `<br><small>резерв ${UI.fmt0(c.reserved)}</small>` : ''}${c.transit ? `<br><small>в пути ${UI.fmt0(c.transit)}</small>` : ''}${S.mv ? `<br><small>${WHP.note(flow[w.name]?.get(i.art))}</small>` : ''}</td>`;
-      }).join('')}<td class="n"><b>${UI.fmt0(avail(i))}</b></td><td class="n">${i.price === null ? '<span class="mut">нет цены</span>' : UI.fmt0(i.price)}</td><td class="n">${i.usd === null ? '<span class="mut">—</span>' : `<b>${UI.fmt0(Math.round(i.usd))}</b>`}</td><td>${s ? whPill(s.status) : '<span class="mut">нет в наличии</span>'}</td></tr>`;
+      }).join('')}<td class="n"><b>${UI.fmt0(avail(i))}</b></td><td class="n">${i.price === null ? '<span class="mut">нет цены</span>' : UI.fmt0(i.price)}</td><td class="n">${i.usd === null ? '<span class="mut">—</span>' : `<b>${UI.fmt0(Math.round(i.usd))}</b>`}</td><td>${s ? whPill(s) + (!mainOnly && s !== 'ok' && main && (i.cells[main.name]?.available || 0) > 0 ? '<br><small>есть в Ташкенте</small>' : '') : main && (i.cells[main.name]?.available || 0) > 0 ? '<span class="mut">только в Ташкенте</span>' : '<span class="mut">нет в наличии</span>'}</td></tr>`;
     }).join('') : `<tr><td colspan="${shown.length + 5}" class="empty">Ничего не найдено. Измените фильтры.</td></tr>`}</tbody>`;
     body.querySelectorAll('tr[data-k]').forEach(tr => tr.onclick = () => { const i = list[+tr.dataset.k]; whProductModal(i.art, i.name, () => route()); });
   };
@@ -159,7 +167,7 @@ EXT_PAGES.whstock = async el => {
 // ---------- what is running out ----------
 let whLowState = { showOk: false, status: '' };
 EXT_PAGES.whlow = async el => {
-  const low = await whApi('/api/wh/low'), body = whShell(el, 'whlow', low.window ? `Расход считается по загрузкам за последние ${low.window.days} дней · данные на ${UI.dateRu(low.window.to)}` : 'Нет загруженных остатков');
+  const low = await whApi('/api/wh/low'), body = whShell(el, 'whlow', low.window ? `Филиалы, без Ташкента · расход считается по загрузкам за последние ${low.window.days} дней · данные на ${UI.dateRu(low.window.to)}` : 'Нет загруженных остатков');
   if (!low.window) return whEmpty(body, low);
   const S = whLowState, c = low.counts, cfg = low.settings;
   const noRate = low.window.snapshots < 2;

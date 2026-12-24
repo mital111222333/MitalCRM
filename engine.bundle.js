@@ -411,30 +411,36 @@ function movement(src, { from, to, warehouse } = {}) {
   return { from, to, series, items: list, totals: { in: sumK('in'), out: sumK('out'), open: sumK('open'), close: sumK('close') }, snapshots, partial, warehouses: Object.keys(unitsByWh) };
 }
 
-// what is running out / what to reorder
+// the main warehouse supplies the branches: what lies there does not mean a branch has it
+const isMain = name => /ташкент/i.test(name);
+
+// what is running out / what to reorder — in the branches; the main warehouse is only shown as a place to take goods from
 function low(src, q = {}) {
   const cfg = src.settings(), st = stock(src, {}), target = Number(q.target) || cfg.target;
   const allDates = st.warehouses.map(w => w.upload?.taken_at).filter(Boolean).sort();
   const end = allDates.at(-1);
   if (!end) return { items: [], settings: cfg, window: null, warehouses: st.warehouses, counts: {} };
-  const win = Number(q.window) || 30, from = addDays(end, -win), mv = movement(src, { from, to: end });
+  const win = Number(q.window) || 30, from = addDays(end, -win);
+  const names = src.warehouses(), branches = names.some(n => !isMain(n)) ? names.filter(n => !isMain(n)) : names;
+  const mv = movement({ ...src, warehouses: () => branches }, { from, to: end });
   const rates = new Map(mv.items.map(i => [i.art, i]));
-  const ever = src.everMax(src.warehouses());
+  const ever = src.everMax(branches);
   const out = [];
   for (const it of st.items) {
-    const min = it.min ?? cfg.low, m = rates.get(it.art), rate = m?.rate ?? null, avail = it.sum.available;
+    const min = it.min ?? cfg.low, m = rates.get(it.art), rate = m?.rate ?? null;
+    const sum = k => branches.reduce((a, w) => a + (it.cells[w]?.[k] || 0), 0), total = sum('total'), avail = sum('available');
     const days_left = rate && rate > 0 ? avail / rate : null;
     let status = 'ok';
-    if (it.sum.total <= 0 && (ever.get(it.art) || 0) > 0) status = 'out';
-    else if (it.sum.total <= 0) continue;                       // never stocked: not a shortage, just a catalogue entry
+    if (total <= 0 && (ever.get(it.art) || 0) > 0) status = 'out';
+    else if (total <= 0) continue;                       // never stocked: not a shortage, just a catalogue entry
     else if (avail <= 0) status = 'blocked';
     else if (avail <= min) status = 'low';
     else if (days_left !== null && days_left <= cfg.cover) status = 'soon';
     const cells = st.warehouses.map(w => ({ wh: w.name, ...(it.cells[w.name] || { total: 0, available: 0, reserved: 0 }) }));
-    const lowCells = cells.filter(c => it.cells[c.wh] && c.available <= min);
+    const lowCells = cells.filter(c => branches.includes(c.wh) && it.cells[c.wh] && c.available <= min);
     const donors = cells.filter(c => c.available > Math.max(min * 3, 1)).sort((a, b) => b.available - a.available);
     out.push({
-      art: it.art, name: it.name, brand: it.brand, type: it.type, unit: it.unit, min, custom_min: it.min !== null, status, available: avail, reserved: it.sum.reserved, total: it.sum.total,
+      art: it.art, name: it.name, brand: it.brand, type: it.type, unit: it.unit, min, custom_min: it.min !== null, status, available: avail, reserved: sum('reserved'), total,
       rate, days_left, reorder: rate && rate > 0 ? Math.max(0, Math.ceil(rate * target - avail)) : null,
       cells, move_from: status === 'ok' || status === 'soon' ? null : (donors[0] && lowCells.length ? { wh: donors[0].wh, available: donors[0].available } : null),
       wh_low: status === 'ok' && lowCells.length ? lowCells.map(c => c.wh) : [],

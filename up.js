@@ -236,6 +236,26 @@ const LINKO = {
       <div class="bar" style="margin:0"><button class="btn" id="lkProbeCopy">📋 Скопировать список для Claude</button></div>`;
     box.querySelector('#lkProbeCopy').onclick = async () => { const t = LINKO.probeText(p).replace(/[0-9a-f]{40}/gi, '***'); try { await navigator.clipboard.writeText(t); toast('Скопировано — вставьте в чат Claude'); } catch { const m = modal(`<h3>Скопируйте текст</h3><textarea style="width:100%;height:50vh;font:12px monospace">${esc(t)}</textarea><div class="bar"><span class="spacer"></span><button class="btn" id="cx">Закрыть</button></div>`); m.el.querySelector('textarea').select(); m.el.querySelector('#cx').onclick = m.close; } };
   },
+  // a warehouse that comes as a LINKO section (linko-jobs.json, "warehouse"): Tashkent is a «Склад» in LINKO, not a «Филиал», so the
+  // branch files never have it. The rows become a usual stock upload of the day. True when something was loaded.
+  // An answer that is not newer than the loaded one, an empty one or one of zeros only (no access) leaves the last stock as it is.
+  async stock(data, at) {
+    let done = false;
+    for (const job of (await LX.load()).filter(j => j.warehouse && Array.isArray(data?.[j.id]))) {
+      const S = CRMLocal.engine.getState(), name = job.warehouse, rows = data[job.id].map(r => LX.pick(r, job.pick)), n = v => Number(v) || 0;
+      if (!Date.parse(at) || !S.wh.list.some(w => w.name === name) || !rows.some(r => n(r.balance) || n(r.reserved))) continue;
+      const mine = () => S.wh.uploads.filter(u => u.warehouse === name);
+      if (mine().some(u => Date.parse(u.snap_at || u.uploaded_at) >= Date.parse(at))) continue;
+      const q = v => '"' + String(v ?? '').replace(/"/g, '""') + '"', date = UI.localDate(Date.parse(at));
+      const csv = '\ufeff' + [['Продукт', 'Код', 'Aртикул', 'Тип продукта', 'Бренд', 'Ед. изм.', 'Всего товаров', 'В пути', 'Зарезервированный', 'Доступный'],
+        ...rows.map(r => [r.title, r.product_code, r.vendor_code, r['type.name'], r['brand.brand'], r['measurement.name'], n(r.balance), n(r.in_way), n(r.reserved), n(r.available)])].map(l => l.map(q).join(';')).join('\n');
+      const file = `stock LINKO ${name}.csv`, d = await UI.rawUpload(`/api/wh/upload?warehouse=${encodeURIComponent(name)}&date=${date}&file=${encodeURIComponent(file)}`, new File([csv], file));
+      if (d.error) { console.warn('LINKO stock', name, d.error); continue; }
+      const u = mine().find(x => x.id === d.id); if (u) u.snap_at = at;
+      CRMLocal.touch(); done = true;
+    }
+    return done;
+  },
   show(text, cls = 'mut') {
     if (text !== undefined) LINKO.pending = { text, cls };
     const box = document.getElementById('lkMsg'); if (box && LINKO.pending) { box.className = LINKO.pending.cls; box.textContent = LINKO.pending.text; }
@@ -262,6 +282,7 @@ addEventListener('message', async e => {
   } else if (d.type === 'mital-data' && typeof d.id === 'string') {
     if (!Array.isArray(d.rows) || !LX.jobs.some(j => j.id === d.id)) return;
     const r = LINKO.run || { from: PLAN.from(UI.localDate(Date.now())), to: UI.localDate(Date.now()) };
+    if (LX.jobs.find(j => j.id === d.id).warehouse) { if (!d.error) await LINKO.stock({ [d.id]: d.rows }, r.at || new Date().toISOString()); return; }
     LX.put(d.id, d.rows.slice(0, 60000), { from: r.from, to: r.to, at: r.at, error: d.error || '', src: 'bookmark' });
     if (d.id === LX.jobs[LX.jobs.length - 1].id) toast('Данные LINKO обновлены: заказы, товары, оплаты, долги, работа агентов');
   } else if (d.type === 'mital-progress') {
@@ -291,6 +312,7 @@ window.LINKO_AUTO = {
     // payments: every 5 minutes, in their own file
     const fast = await CLOUD.readJson('linko-fast.json').catch(() => null), c2 = CRMLocal.ext().lx;
     if (fast && fast.at && fast.data && !(c2 && c2.from === fast.from && ((c2.fastAt && c2.fastAt >= fast.at) || c2.at >= fast.at))) { await LX.load(); changed = LX.importFast(fast) || changed; }
+    if (fast && fast.at) changed = (await LINKO.stock(fast.data, fast.at)) || changed;
     if (changed && !quiet && /^#\/lx/.test(location.hash) && !document.querySelector('.modal-bg') && typeof route === 'function') route();
     return changed;
   },
@@ -319,7 +341,7 @@ window.LINKO_AUTO = {
     await UPALL.run(files, box, PLAN.day());
     for (const u of CRMLocal.engine.getState().ag.uploads || []) if (!u.synth && Date.now() - Date.parse(u.uploaded_at || 0) < 10 * 60000) u.snap_at = snap.at; // when LINKO gave each balance (for card payments by time)
     CRMLocal.grace && CRMLocal.grace.fix(CRMLocal.engine.getState()); // the final of the previous period takes the new time too
-    for (const u of CRMLocal.engine.getState().wh.uploads || []) if (Date.now() - Date.parse(u.uploaded_at || 0) < 10 * 60000) u.snap_at = snap.at; // …and when LINKO gave each warehouse's stock
+    for (const u of CRMLocal.engine.getState().wh.uploads || []) if (/ branch \d+\.csv$/.test(u.file || '') && Date.now() - Date.parse(u.uploaded_at || 0) < 10 * 60000) u.snap_at = snap.at; // …and when LINKO gave each warehouse's stock
     x.linkoAuto.importedAt = snap.at; x.linkoAuto.checkedAt = new Date().toISOString(); x.linkoAuto.result = box.textContent.replace(/Открыть «Пульс»/, '').trim().slice(0, 300); CRMLocal.touch();
     if (!quiet && box.textContent.includes('✓')) { toast(`Данные из LINKO обновлены (${new Date(snap.at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })})`); const ae = document.activeElement, typing = ae && (/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) || ae.isContentEditable) || document.querySelector('.modal-bg, dialog[open]'); if (window.LIVE?.listening()) dispatchEvent(new Event('crm:adopted')); else if (!typing && typeof route === 'function') route(); }
     return true;
@@ -343,7 +365,7 @@ window.LINKO_AUTO = {
         await LINKO_AUTO.applyLatest(j.latest, { quiet: true });
         await LX.load();
         if (j.extra?.data) LX.importSnap(j.extra);
-        if (j.fast?.data) LX.importFast(j.fast);
+        if (j.fast?.data) { LX.importFast(j.fast); await LINKO.stock(j.fast.data, j.fast.at || j.at); }
       });
       const x = CRMLocal.ext(); x.linkoWeb = { ...x.linkoWeb, lastAt: j.at, lastMs: j.ms, lastErr: '' }; CRMLocal.autoTouch();
       LINKO_AUTO.lastTry = Date.now();

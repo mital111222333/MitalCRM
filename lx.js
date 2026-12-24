@@ -47,7 +47,7 @@ const LX = {
     const fastAt = x.lx && x.lx.from === snap.from ? x.lx.fastAt : undefined;
     x.lx = { at: snap.at, from: snap.from, to: snap.to, src: 'auto', errors: snap.errors || {}, d: {}, fastAt };
     for (const id of Object.keys(prev)) if (!snap.data[id]) x.lx.d[id] = prev[id]; // a section that failed this time, or comes in its own 5-minute file (payments), keeps its data
-    for (const [id, rows] of Object.entries(snap.data)) { const job = LX.jobs.find(j => j.id === id); x.lx.d[id] = (rows || []).map(r => LX.pick(r, job?.pick)); }
+    for (const [id, rows] of Object.entries(snap.data)) { const job = LX.jobs.find(j => j.id === id); if (job?.warehouse) continue; x.lx.d[id] = (rows || []).map(r => LX.pick(r, job?.pick)); } // a warehouse goes to «Склад» (LINKO.stock in up.js)
     LX.cache = null; CRMLocal.touch(); return true;
   },
 
@@ -56,7 +56,7 @@ const LX = {
     if (!snap || !snap.data) return false;
     const x = CRMLocal.ext();
     if (!x.lx || x.lx.from !== snap.from) x.lx = { at: snap.at, from: snap.from, to: snap.to, src: 'auto', errors: {}, d: {} };
-    for (const [id, rows] of Object.entries(snap.data)) { const job = LX.jobs.find(j => j.id === id); x.lx.d[id] = (rows || []).map(r => LX.pick(r, job?.pick)); delete x.lx.errors?.[id]; }
+    for (const [id, rows] of Object.entries(snap.data)) { const job = LX.jobs.find(j => j.id === id); if (job?.warehouse) continue; x.lx.d[id] = (rows || []).map(r => LX.pick(r, job?.pick)); delete x.lx.errors?.[id]; }
     x.lx.fastAt = snap.at; LX.cache = null; CRMLocal.touch(); return true;
   },
   // when the payments were last taken from LINKO
