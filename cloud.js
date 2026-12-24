@@ -23,6 +23,19 @@ window.CLOUD = (() => {
 
   if (get(LS.dirty)) set(LS.user, '1'); // unsent changes left from before this page opened are always treated as yours
   const cfg = () => { try { const c = JSON.parse(get(LS.cfg) || 'null'); return c && c.owner && c.repo && c.token ? c : null; } catch { return null; } };
+  // the cloud version this page's data started from, as it was saved (zipped, without the keys): with it two sets of changes can be joined
+  // without a question (merge.js). The last few are kept in the browser, because its tabs may stand on different versions.
+  const BASE = { mem: null, KEEP: 4, db: () => new Promise((res, rej) => { const r = indexedDB.open('mital-crm-base', 1); r.onupgradeneeded = () => r.result.createObjectStore('v'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }),
+    async read() { const db = await BASE.db(); return new Promise((res, rej) => { const q = db.transaction('v').objectStore('v').get('list'); q.onsuccess = () => res(q.result || []); q.onerror = () => rej(q.error); }); },
+    set(sha, bytes) {
+      if (!sha || !bytes) return; BASE.mem = { sha, bytes };
+      BASE.job = (BASE.job || Promise.resolve()).then(async () => { const l = (await BASE.read()).filter(x => x.sha !== sha), db = await BASE.db(); await new Promise((res, rej) => { const tx = db.transaction('v', 'readwrite'); tx.objectStore('v').put([{ sha, bytes }, ...l].slice(0, BASE.KEEP), 'list'); tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); }); }).catch(() => { /* no room: the copy in memory works until the page is closed */ });
+    },
+    // → the state of that version, or null when it is not here
+    async get(sha) {
+      if (!sha) return null;
+      try { const x = BASE.mem?.sha === sha ? BASE.mem : (await BASE.read()).find(v => v.sha === sha); return x ? JSON.parse(await gunzip(x.bytes)).state : null; } catch { return null; }
+    } };
   const device = () => (/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) ? 'Телефон' : 'Компьютер') + ' · ' + (navigator.platform || '');
 
   // ---------- where the state is kept: the MITAL database (Supabase, per person) or the old GitHub file ----------
@@ -198,13 +211,13 @@ window.CLOUD = (() => {
       ({ data: blob, error: e2 } = await sb.storage.from(WS.BUCKET).download(fileOf(owner, prev)));
       if (e2) throw sbErr(e2, 'не удалось скачать данные');
     }
-    const data = JSON.parse(await gunzip(new Uint8Array(await blob.arrayBuffer())));
+    const raw = new Uint8Array(await blob.arrayBuffer()), data = JSON.parse(await gunzip(raw));
     let state = data.state;
     if (owner === me()?.id) {
       const s = await readSecrets(owner);
       lastSecrets = JSON.stringify(s); state = takeDevKeys(joinSecrets(state, s));
     }
-    return { sha, savedAt: data.savedAt, device: data.device, state };
+    return { sha, savedAt: data.savedAt, device: data.device, state, bytes: raw };
   }
 
   async function pushSb({ force = false } = {}) {
@@ -253,7 +266,8 @@ window.CLOUD = (() => {
     snapshot(owner, cur, row?.summary, s).catch(() => {}).finally(() => {
       if (next > 5) sb.storage.from(WS.BUCKET).remove([fileOf(owner, next - 5)]).catch(() => {}); // keep the last 5 versions
     });
-    set(LS.sha, 'sb' + next); sent(r0, u0); set(LS.at, savedAt);
+    set(LS.sha, 'sb' + next); sent(r0, u0); set(LS.at, savedAt); BASE.set('sb' + next, bytes);
+    await CRMLocal.keep?.().catch(() => {}); // the data in this browser is marked with its new version
     window.BOTSNAP?.soon(); // the summary for the Mital AI bot (botsnap.js) follows every save
     return { ok: true, size: bytes.length };
   }
@@ -274,7 +288,7 @@ window.CLOUD = (() => {
     else { const raw = await gh(c, 'GET', null, 'application/vnd.github.raw'); if (!raw.ok) throw new Error(await explain(raw)); bytes = new Uint8Array(await raw.arrayBuffer()); }
     const data = JSON.parse(await gunzip(bytes));
     etag = r.headers.get('ETag'); etagSha = meta.sha;
-    return { sha: meta.sha, savedAt: data.savedAt, device: data.device, state: data.state };
+    return { sha: meta.sha, savedAt: data.savedAt, device: data.device, state: data.state, bytes };
   }
 
   async function pushGh(c = cfg(), { force = false } = {}) {
@@ -289,7 +303,8 @@ window.CLOUD = (() => {
     if (r.status === 409 || r.status === 422) return { conflict: true };
     if (!r.ok) throw new Error(await explain(r));
     const d = await r.json();
-    set(LS.sha, d.content.sha); sent(r0, u0); set(LS.at, savedAt);
+    set(LS.sha, d.content.sha); sent(r0, u0); set(LS.at, savedAt); BASE.set(d.content.sha, bytes);
+    await CRMLocal.keep?.().catch(() => {});
     return { ok: true, size: bytes.length };
   }
 
@@ -337,12 +352,32 @@ window.CLOUD = (() => {
   // quiet: picked up by the 30-second check (live.js) — the page is redrawn when you are not busy with it, without a message
   async function adopt(remote, quiet = false) {
     const kept = mergeMarks(CRMLocal.engine.getState(), remote.state), r0 = rev, u0 = revUser;
+    set(LS.sha, remote.sha); BASE.set(remote.sha, remote.bytes); // before the data itself: it is stored together with its version
     await CRMLocal.replaceFromCloud(remote.state);
-    set(LS.sha, remote.sha); sent(r0, u0); set(LS.at, remote.savedAt);
+    sent(r0, u0); set(LS.at, remote.savedAt);
     if (kept) { rev++; set(LS.dirty, '1'); } // marks made here that the cloud did not have: sent on top of its version (see sync)
     if (quiet || window.LIVE?.listening?.()) { dispatchEvent(new Event('crm:adopted')); return; } // a voice is never cut either
     rerender();
     if (typeof toast === 'function' && remote.device) toast(`Данные обновлены: ${remote.device.split(' · ')[0].toLowerCase()}, ${new Date(remote.savedAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}`);
+  }
+
+  // Changed here and on another device: both sets of changes are joined (merge.js) on top of the cloud version and sent as the next one.
+  // Nothing is asked and nothing is thrown away. mine — my own edit wins where the very same field was changed on both sides.
+  async function joinWith(remote, secrets, mine) {
+    const known = get(LS.sha), base = await BASE.get(known);
+    mine ??= !!base && !!get(LS.user); // the common version is not known: this copy may be old, so a single value is the cloud's
+    if (!base && store() === 'sb') { // the common version is not known (the first time after the update): the cloud's one is also kept as a restore point
+      const v = ver(remote.sha), id = me()?.id;
+      if (v && id) await AUTH.sb.storage.from(WS.BUCKET).copy(fileOf(id, v), `${snapDir(id)}/${tashDay()}-before-merge-v${v}.json.gz`).catch(() => {});
+    }
+    await CRMLocal.save?.();
+    const here = CRMLocal.engine.getState(), u = get(LS.user); // from here to the replacement there is no pause: no edit can slip in between
+    const state = MERGE.states(base, here, remote.state, { mineWins: mine, baseSecrets: secrets });
+    mergeMarks(remote.state, state);
+    const more = !MERGE.eq(state, remote.state);
+    const job = adopt({ ...remote, state }, true);
+    await job;
+    if (more) { rev++; set(LS.dirty, '1'); if (u) { revUser++; set(LS.user, '1'); } await CRMLocal.keep?.().catch(() => {}); }
   }
 
   function showConflict(remote) {
@@ -352,10 +387,10 @@ window.CLOUD = (() => {
     const n = st => (st.wh?.uploads?.length || 0) + (st.ag?.uploads?.length || 0);
     const d = document.createElement('div'); d.id = 'cloudConflict'; d.setAttribute('role', 'alertdialog');
     d.innerHTML = `<div><b>Данные различаются.</b> В облаке — версия от ${new Date(remote.savedAt).toLocaleString('ru-RU')} (${esc(remote.device || 'другое устройство')}, загрузок: ${n(rs)}). На этом устройстве — загрузок: ${n(s)}. Какую оставить?</div>
-      <div class="cc-btns"><button class="btn" id="ccRemote">Взять из облака</button><button class="btn gray" id="ccLocal">Оставить эту и отправить в облако</button></div>`;
+      <div class="cc-btns"><button class="btn" id="ccRemote">Взять из облака</button><button class="btn gray" id="ccLocal">Оставить эту и объединить с облаком</button></div>`;
     document.body.appendChild(d);
     d.querySelector('#ccRemote').onclick = async () => { d.remove(); conflict = null; setStatus('loading'); try { await adopt(remote); setStatus('ok'); later(); } catch (e) { setStatus('error', e.message); } };
-    d.querySelector('#ccLocal').onclick = async () => { d.remove(); conflict = null; if (mergeMarks(remote.state, CRMLocal.engine.getState())) CRMLocal.touch(); set(LS.sha, remote.sha); await sync({ force: true }); };
+    d.querySelector('#ccLocal').onclick = async () => { d.remove(); conflict = null; try { await joinWith(remote, null, true); setStatus('ok'); later(); } catch (e) { setStatus('error', e.message); } }; // this device's data, plus what only the cloud has
   }
 
   // changes left unsent after a step (made while it was running) go in the next one
@@ -371,18 +406,14 @@ window.CLOUD = (() => {
         const dirty = !!get(LS.dirty);
         if (dirty || force) {
           setStatus('saving');
-          const r = await push(c, { force });
+          const secrets = lastSecrets ? JSON.parse(lastSecrets) : null, r = await push(c, { force });
           if (r.conflict) {
             const remote = await pull(c, { fresh: true });
-            await CRMLocal.save?.(); // an edit made while the cloud version was loading counts below
-            // only LINKO data loaded by itself was unsent (two devices took the same new LINKO file at once):
-            // take the cloud version and load LINKO on top of it if it is still newer — nothing of yours is lost, no question asked
-            if (!get(LS.user) && !force && !remote.missing) {
-              await adopt(remote, true); setStatus('ok');
-              setTimeout(() => { if (window.LINKO_AUTO) { LINKO_AUTO.lastTry = 0; LINKO_AUTO.check({ quiet: true }); } }, 0);
-              return;
-            }
-            return showConflict(remote);
+            if (remote.missing) throw new Error('версия в облаке ещё записывается');
+            if (!get(LS.sha) && !isEmpty()) return showConflict(remote); // the first connection of a device that has its own data
+            await joinWith(remote, secrets); setStatus('ok');
+            setTimeout(() => { if (window.LINKO_AUTO) { LINKO_AUTO.lastTry = 0; LINKO_AUTO.check({ quiet: true }); } }, 0);
+            return;
           }
           return setStatus('ok');
         }
@@ -477,6 +508,8 @@ window.CLOUD = (() => {
   // start: after the local data is loaded
   (async () => {
     await CRMLocal.ready;
+    // the data read from this browser may be of an older version than the last one another tab has seen: its own version counts
+    const s0 = CRMLocal.stored?.(); if (s0 && get(LS.sha) && s0.sha) { own.set(LS.sha, s0.sha); if (s0.unsent) { own.set(LS.dirty, '1'); own.set(LS.user, '1'); } }
     badge();
     new MutationObserver(() => { if (!document.querySelector('nav.top #cloudBadge') && document.querySelector('nav.top')) badge(); }).observe(document.getElementById('app'), { childList: true });
     await claim(); if (store()) await sync({ quiet: false }); else if (foreign()) setStatus('foreign');
@@ -526,6 +559,7 @@ window.CLOUD = (() => {
     cfg,
     status: () => ({ status, message, at: get(LS.at), dirty: !!get(LS.dirty) }),
     changed,
+    version: () => get(LS.sha),
     sync,
     // runs fn (loading LINKO data into the CRM) so that what it changes counts as loaded by itself, not as your edit
     async auto(fn) {

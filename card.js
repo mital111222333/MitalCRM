@@ -107,13 +107,16 @@ const CARD = {
     const same = x => LX.norm(x) === ctx.k, map = new Map();
     for (const o of LX.model().ords) {
       if (!same(o.client) || LX.dead(o.status)) continue;
-      const s = CARD.r2(o.sum - o.ret); if (s > 0.005) map.set(String(o.id), { id: String(o.id), d: o.date, s });
+      const s = CARD.r2(o.sum - o.ret); if (s > 0.005) map.set(String(o.id), { id: String(o.id), d: o.date, s, disc: o.disc });
     }
     // заказы старше периода, на которых ещё лежит долг, — из расчёта автозагрузки (75 дней)
     try {
       if (typeof INST !== 'undefined' && INST.cfg().on && INST.cloud()) {
-        const st = await INST.state(), sc = (st?.clients || []).find(x => same(x.name));
-        for (const o of sc?.orders || []) if (!map.has(String(o.id))) map.set(String(o.id), { id: String(o.id), d: o.d, s: o.s });
+        const st = await INST.state(), sc = (st?.clients || []).find(x => same(x.name)), O = INST.cfg().orders || {};
+        // agreed sums of invoices older than the period: only the auto-loader knows their LINKO sum, so what it took off the debt is read from its result
+        const agreed = x => x.free || (x.sum != null && x.sum !== '');
+        if (sc && Object.keys(O).some(id => !map.has(id) && agreed(O[id]) && (same(O[id].snap?.c || '') || (sc.orders || []).some(o => String(o.id) === id)))) ctx.cut = Math.max(0, CARD.r2(sc.debt - sc.old - (sc.orders || []).reduce((a, o) => a + o.left, 0)));
+        for (const o of sc?.orders || []) if (!map.has(String(o.id))) map.set(String(o.id), { id: String(o.id), d: o.d, s: o.s, fromLoader: true });
       }
     } catch { /* без расчёта автозагрузки показываем заказы периода */ }
     ctx.orders = [...map.values()].sort((a, b) => (a.d === b.d ? Number(a.id) - Number(b.id) : a.d < b.d ? -1 : 1));
@@ -126,7 +129,15 @@ const CARD = {
     const ct = (ic.contracts || []).find(x => (x.accounts || []).some(a => LX.norm(a) === ctx.k));
     const days = Number(own.days || ct?.days || ic.days) || 30, nParts = Math.max(1, Number(own.parts || ct?.parts || ic.parts) || 4), weekly = 7 * (nParts - 1) < days;
     const list = ctx.orders.map(o => ({ ...o }));
-    let rest = ctx.debt;
+    // the sum agreed in «Накладные» (a discount, a free bonus invoice) counts instead of the LINKO sum; while LINKO still has the bigger one,
+    // the difference is not owed — the same count as the auto-loader does for the reminders (autolinko.gs instCalc_)
+    let cut = 0;
+    for (const o of list) {
+      const x = (ic.orders || {})[o.id] || {}, s = x.free ? 0 : x.sum != null && x.sum !== '' ? Math.max(0, Number(x.sum) || 0) : null;
+      o.s0 = o.fromLoader ? x.snap?.s0 ?? o.s : o.s; if (s == null) continue;
+      if (!o.fromLoader && s < o.s0) cut += o.s0 - s; o.s = r2(s);
+    }
+    let rest = Math.max(0, r2(ctx.debt - Math.max(cut, ctx.cut || 0)));
     for (let i = list.length - 1; i >= 0; i--) { const o = list[i]; o.left = r2(Math.min(o.s, rest)); rest = Math.max(0, rest - o.left); o.paid = r2(o.s - o.left); }
     for (const o of list) {
       const x = (ic.orders || {})[o.id] || {};
@@ -164,7 +175,7 @@ const CARD = {
   // «📅 Срок» на заказе: то же окно, что в «Накладных» — записанная договорённость попадает в напоминания агентам
   termDialog(o, name, c, after) {
     if (typeof INVO === 'undefined' || typeof INST === 'undefined') return toast('Раздел «Накладные» не загружен — откройте его один раз');
-    INVO.dialog(INVO.rowOf({ id: o.id, date: o.d, client: name, agent: c.agent || '', sum: o.s }), INVO.sink(after));
+    INVO.dialog(INVO.rowOf({ id: o.id, date: o.d, client: name, agent: c.agent || '', sum: o.s0 ?? o.s, disc: o.disc }), INVO.sink(after));
   },
   async open(name) {
     const d = await REP.load(); if (d.empty) return;
@@ -293,7 +304,7 @@ const CARD = {
       const refresh = () => { ORD = CARD.calc(ctx); draw(); };
       m.el.querySelectorAll('[data-term]').forEach(b => b.onclick = () => CARD.termDialog(ORD.byId[b.dataset.term], name, c, refresh));
       bindPer();
-      m.el.querySelectorAll('[data-doc]').forEach(b => b.onclick = () => { if (typeof INVO === 'undefined') return toast('Раздел «Накладные» не загружен — откройте его один раз'); const o = ORD.byId[b.dataset.doc]; if (!o) return toast('Эта накладная не найдена среди заказов периода'); INVO.orderCard(INVO.rowOf({ id: o.id, date: o.d, client: name, agent: c.agent || '', sum: o.s }), refresh); });
+      m.el.querySelectorAll('[data-doc]').forEach(b => b.onclick = () => { if (typeof INVO === 'undefined') return toast('Раздел «Накладные» не загружен — откройте его один раз'); const o = ORD.byId[b.dataset.doc]; if (!o) return toast('Эта накладная не найдена среди заказов периода'); INVO.orderCard(INVO.rowOf({ id: o.id, date: o.d, client: name, agent: c.agent || '', sum: o.s0 ?? o.s, disc: o.disc }), refresh); });
       m.el.querySelectorAll('[data-prom]').forEach(b => b.onclick = () => { const o = ORD.byId[b.dataset.prom]; noteDialog(`По заказу №${o.id} от ${UI.dm(o.d)}: `, o.left); });
       m.el.querySelectorAll('[data-ndel]').forEach(b => b.onclick = () => { if (confirm('Удалить заметку?')) { NOTES.del(name, b.dataset.ndel); draw(); } });
     };

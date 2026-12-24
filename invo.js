@@ -6,7 +6,7 @@
 // with everything filled in, signed by you and the others, and kept; «📁 Сдан на хранение» marks that it is in the archive.
 // The schedule goes to the auto-loader with the рассрочка rules (inst-rules.json → orders), which counts what is paid of every
 // invoice (payments close the oldest invoices first) and sends the reminders: the day before, on the day, and every day overdue.
-// Stored in the synced state: ext.inst.orders = { [invoice id]: { plan?: [{d, s}], days?, disc?, d0? (LINKO discount), prices? ({product: price}), bonus?, cond?, spec?, ok?, stored?,
+// Stored in the synced state: ext.inst.orders = { [invoice id]: { plan?: [{d, s}], days?, disc?, d0? (LINKO discount), prices? ({product: price}), at (when changed), bonus?, cond?, spec?, ok?, stored?,
 //   snap: { c: client, a: agent, d: date, s: sum } } }, ext.inst.form = { company, city, std, signers: [..] }.
 window.EXT_PAGES = window.EXT_PAGES || {};
 
@@ -28,13 +28,12 @@ const INVO = {
   addMonths(d, n) { const y = +d.slice(0, 4), m = +d.slice(5, 7) - 1 + n, dd = +d.slice(8, 10), last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate(); return new Date(Date.UTC(y, m, Math.min(dd, last))).toISOString().slice(0, 10); },
 
   // ---------- LINKO invoices of this period, with the discount and bonus goods ----------
-  // LINKO «discount_price»: when it is a small part of the sum it is the discount amount (sum after discount = total_price),
-  // when it is close to the sum it is the price after the discount. Either way the result is the % off the price list.
+  // LINKO «discount_price» is the discount amount, total_price is the sum after it (checked on 24.12.2026 on every order of the period
+  // against the goods). Before, an amount over half of the sum was taken for a price: 40% was shown as 33.3%.
   discount(o) {
     const t = LX.n(o.total_price), d = LX.n(o.discount_price);
     if (!(t > 0) || !(d > 0)) return { pct: 0, alt: 0 };
-    if (d < t * 0.5) return { pct: d / (t + d) * 100, alt: d / t * 100 };
-    return { pct: (1 - d / t) * 100, alt: (t - d) / d * 100 };
+    return { pct: d / (t + d) * 100, alt: d / t * 100 };
   },
   contractNames() { const s = new Set(); for (const k of INST.cfg().contracts || []) for (const a of k.accounts || []) s.add(LX.norm(a)); return s; },
   list() {
@@ -99,11 +98,13 @@ const INVO = {
     if (live.length) return live.filter(l => l.qty - l.ret > 0.0001);
     return (INVO.cfg().orders[id]?.snap?.l || []).map(l => ({ order: String(id), product: l.product, qty: l.qty, ret: 0, sum: l.sum, bonus: !!l.bonus }));
   },
+  isLive(id) { const same = l => String(l.order) === String(id); return LX.model().lines.some(same) || (LX.ordX?.lines || []).some(same); },
   // keep the goods with the contract, so that it can be opened whole at any time later. → true when something was saved
   // r — its row while LINKO still has it: the LINKO discount (d0) is kept too, the prices of the contract are counted from it
   keep(id, r) {
     const x = INVO.cfg().orders[id]; if (!x?.snap) return false;
-    if (r && !r.old && x.d0 == null) x.d0 = Math.round((r.disc || 0) * 1000) / 1000;
+    const d0 = r && !r.old && !r.noDisc && INVO.isLive(id) ? Math.round((r.disc || 0) * 1000) / 1000 : null;
+    if (d0 != null && (x.d0 == null || INVO.isLive(id))) x.d0 = d0; // the goods and the discount they were priced with are kept together
     const l = INVO.lines(id).map(v => ({ product: v.product, qty: INVO.qty(v), sum: Math.round(v.sum * 1e6) / 1e6, ...(v.bonus ? { bonus: 1 } : {}) }));
     if (!l.length || JSON.stringify(l) === JSON.stringify(x.snap.l)) return false;
     x.snap.l = l; return true;
@@ -112,10 +113,19 @@ const INVO = {
   // the goods of the invoice: the price-list price, the agreed price and the sum. LINKO gives the price after its own discount of
   // the invoice (r.disc, kept as x.d0), so the price-list price is that price ÷ (1 − discount). The discount of the dialog makes the
   // price from the price list; a price typed by hand (x.prices[product]) wins over it. Unchanged, the LINKO sums stay to the cent.
+  // The discount that is already inside the prices of these goods. After a contract is saved the office often enters the same discount in
+  // LINKO as well: the goods then cost what was agreed, and the discount must not be taken off a second time (№5552, №5556, №5572).
+  inPrice(r, ls) {
+    const x = r.x || {}, d0 = Number(!r.old && !r.noDisc && INVO.isLive(r.id) ? r.disc : x.d0 ?? r.disc) || 0, disc = Number(x.disc ?? d0) || 0;
+    if (!x.ok || x.free || Math.abs(disc - d0) < 0.05) return d0;
+    const got = ls.reduce((a, l) => a + l.sum, 0), hand = v => v != null && v !== '' && Number.isFinite(Number(v));
+    const again = ls.reduce((a, l) => { const p = x.prices?.[l.product]; return a + (hand(p) ? Number(p) * INVO.qty(l) : d0 < 99.9 ? l.sum / (1 - d0 / 100) * (1 - disc / 100) : l.sum); }, 0);
+    return Math.abs(got - r.s) <= 0.05 && Math.abs(again - r.s) > 0.05 ? disc : d0;
+  },
   rowsOf(r, disc, prices) {
-    const x = r.x || {}, d0 = Number(x.d0 ?? r.disc) || 0, set = v => v != null && v !== '' && Number.isFinite(Number(v));
+    const x = r.x || {}, ls = INVO.lines(r.id).filter(l => !l.bonus), d0 = INVO.inPrice(r, ls), set = v => v != null && v !== '' && Number.isFinite(Number(v));
     disc = Number(disc ?? x.disc ?? r.disc) || 0; prices = prices ?? x.prices ?? {};
-    return INVO.lines(r.id).filter(l => !l.bonus).map(l => {
+    return ls.map(l => {
       const q = INVO.qty(l), own = q ? l.sum / q : 0, list = d0 < 99.9 ? own / (1 - d0 / 100) : own, hand = set(prices[l.product]), same = Math.abs(disc - d0) < 0.05;
       const price = hand ? Number(prices[l.product]) : same ? own : list * (1 - disc / 100);
       return { product: l.product, q, list, auto: same ? own : list * (1 - disc / 100), price, sum: Math.round((!hand && same ? l.sum : price * q) * 100) / 100, hand };
@@ -123,8 +133,16 @@ const INVO = {
   },
 
   // ---------- the schedule ----------
-  stdPlan(d, s) { const c = INST.cfg(), days = Number(c.days) || 30, parts = Math.max(1, Number(c.parts) || 4), weekly = 7 * (parts - 1) < days; return Array.from({ length: parts }, (_, i) => ({ d: INVO.addDays(d, i + 1 === parts ? days : weekly ? 7 * (i + 1) : Math.round(days * (i + 1) / parts)), s: Math.round(s / parts * 100) / 100 })); },
-  planOf(r) { const x = r.x; if (Array.isArray(x.plan) && x.plan.length) return x.plan; if (x.days) return [{ d: INVO.addDays(r.d, Number(x.days)), s: r.s }]; return INVO.stdPlan(r.d, r.s); },
+  stdPlan(d, s) { const c = INST.cfg(), days = Number(c.days) || 30, parts = Math.max(1, Number(c.parts) || 4), weekly = 7 * (parts - 1) < days; return Array.from({ length: parts }, (_, i) => ({ d: INVO.addDays(d, i + 1 === parts ? days : weekly ? 7 * (i + 1) : Math.round(days * (i + 1) / parts)), s: i + 1 === parts ? Math.round((s - Math.round(s / parts * 100) / 100 * (parts - 1)) * 100) / 100 : Math.round(s / parts * 100) / 100 })); }, // the last part takes the cents left over
+  // the parts give exactly the sum to pay: what is missing goes to the last part, what is too much is taken off from the end
+  fitPlan(pl, s) {
+    const out = pl.map(p => ({ ...p, s: Number(p.s) || 0 })), r2 = v => Math.round(v * 100) / 100; if (!out.length) return out;
+    let diff = r2(s - out.reduce((a, p) => a + p.s, 0));
+    if (diff > 0) out.at(-1).s = r2(out.at(-1).s + diff);
+    for (let i = out.length - 1; i >= 0 && diff < 0; i--) { const k = Math.min(out[i].s, -diff); out[i].s = r2(out[i].s - k); diff = r2(diff + k); }
+    const left = out.filter(p => p.s > 0.004); return left.length ? left : out.slice(0, 1);
+  },
+  planOf(r) { const x = r.x; if (Array.isArray(x.plan) && x.plan.length) return INVO.fitPlan(x.plan, r.s); if (x.days) return [{ d: INVO.addDays(r.d, Number(x.days)), s: r.s }]; return INVO.stdPlan(r.d, r.s); },
   termText(r) {
     const x = r.x, pl = INVO.planOf(r);
     if (x.free) return `<b>бесплатно</b><br><small class="mut">🎁 бонус к №${esc(x.free)}</small>`;
@@ -165,13 +183,14 @@ const INVO = {
     Object.assign(x, v);
     x.snap = { c: r.client, a: r.agent, d: r.d, s: INVO.sumOf(x, s0), s0, ...(x.snap?.l ? { l: x.snap.l } : {}) };
     if (!x.ok) x.ok = today;
+    x.at = new Date().toISOString(); // the later one wins when two devices changed the same invoice (merge.js)
     c.orders[r.id] = JSON.parse(JSON.stringify(x));
     // the bonus invoice of the promotion: free while it is linked to this one
     if (prev && prev !== x.bonusInv) INVO.unfree(prev, r.id);
     if (x.bonusInv) {
       const b = INVO.find(x.bonusInv), y = { ...(c.orders[x.bonusInv] || {}) };
       for (const k of ['plan', 'days']) delete y[k];
-      Object.assign(y, { free: r.id, spec: false, ok: y.ok || today, snap: b ? { c: b.client, a: b.agent, d: b.d, s: 0, s0: b.s0 ?? b.s } : { ...(y.snap || {}), s: 0 } });
+      Object.assign(y, { free: r.id, spec: false, at: x.at, ok: y.ok || today, snap: b ? { c: b.client, a: b.agent, d: b.d, s: 0, s0: b.s0 ?? b.s } : { ...(y.snap || {}), s: 0 } });
       c.orders[x.bonusInv] = y;
     }
     INVO.keep(r.id, r); INVO.prune(); INST.changed('Накладная №' + r.id + ' сохранена — напоминания пересчитаются за 5 минут');
@@ -180,11 +199,12 @@ const INVO = {
   // a bonus invoice becomes a normal (paid) one again
   unfree(id, mainId) {
     const c = INVO.cfg(), y = c.orders[id]; if (!y || (mainId && y.free !== mainId)) return;
-    const main = y.free; delete y.free; if (y.snap) y.snap.s = INVO.sumOf(y, y.snap.s0 ?? y.snap.s);
-    if (!mainId && c.orders[main]?.bonusInv === id) delete c.orders[main].bonusInv;
+    const main = y.free; delete y.free; y.at = new Date().toISOString(); if (y.snap) y.snap.s = INVO.sumOf(y, y.snap.s0 ?? y.snap.s);
+    if (!mainId && c.orders[main]?.bonusInv === id) { delete c.orders[main].bonusInv; c.orders[main].at = y.at; }
   },
-  // invoices older than half a year are not needed by the reminders any more (special offers are kept for the archive list)
-  prune() { const c = INVO.cfg(), cut = INVO.addDays(UI.localDate(Date.now()), -200); for (const [id, x] of Object.entries(c.orders)) if (x.snap?.d && x.snap.d < cut && !x.spec) delete c.orders[id]; },
+  // invoices older than half a year are not needed by the reminders any more; one with anything agreed in it is kept for good
+  own: x => !!(x.spec || x.stored || x.plan || x.days || x.free || x.bonusInv || x.sum != null || x.city || String(x.cond || '').trim() || String(x.bonus || '').trim() || Object.keys(x.prices || {}).length),
+  prune() { const c = INVO.cfg(), cut = INVO.addDays(UI.localDate(Date.now()), -200); for (const [id, x] of Object.entries(c.orders)) if (x.snap?.d && x.snap.d < cut && !INVO.own(x)) delete c.orders[id]; },
 
   // the dialog styles: two columns on a computer (what was ordered | the schedule), one on a phone
   dlgCss: `<style>.ivd{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:14px 18px}
@@ -283,7 +303,8 @@ const INVO = {
       if (id) $('#ivS', m.el).checked = true;
     };
     $('#ivBi', m.el).onchange = biView; biView();
-    const sumView = () => { $('#ivSum0', m.el).innerHTML = Math.abs(S() - s0) > 0.005 ? `в LINKO ${INVO.money2(s0)} · <a href="#" id="ivSumR">вернуть</a>` : `в LINKO ${INVO.money2(s0)}`; const a = $('#ivSumR', m.el); if (a) a.onclick = e => { e.preventDefault(); $('#ivSum', m.el).value = s0; sumView(); }; follow(); };
+    const was = x.snap?.s0, moved = x.ok && was != null && Math.abs(was - s0) > 0.005 ? ` <span title="Сумма накладной в LINKO изменилась после того, как вы сохранили договор">(было ${INVO.money2(was)})</span>` : '';
+    const sumView = () => { $('#ivSum0', m.el).innerHTML = Math.abs(S() - s0) > 0.005 ? `в LINKO ${INVO.money2(s0)}${moved} · <a href="#" id="ivSumR">вернуть</a>` : `в LINKO ${INVO.money2(s0)}${moved}`; const a = $('#ivSumR', m.el); if (a) a.onclick = e => { e.preventDefault(); $('#ivSum', m.el).value = s0; sumView(); }; follow(); };
     $('#ivSum', m.el).oninput = () => sumView();
     $('#ivPromoAdd', m.el).onclick = () => { $('#ivPromoAdd', m.el).hidden = true; $('#ivPromo', m.el).hidden = false; $('#ivB', m.el).focus(); };
     m.el.querySelectorAll('[data-badd]').forEach(b => b.onclick = e => { e.preventDefault(); const B = $('#ivB', m.el); B.value = (B.value.trim() ? B.value.replace(/\s+$/, '') + '\n' : '') + b.dataset.badd; B.focus(); B.setSelectionRange(B.value.length, B.value.length); });
@@ -330,7 +351,7 @@ const INVO = {
       const sum = S(), bi = $('#ivBi', m.el).value, city = C.value.trim(), sp = INVO.stdPlan(r.d, sum), pr = rows0.length ? prices() : x.prices || {};
       // the schedule that is exactly the standard one stays «standard» (it follows the sum and the рассрочка settings)
       const isStdNow = res.ok.length === sp.length && res.ok.every((p, i) => p.d === sp[i].d && Math.abs(p.s - sp[i].s) < 0.01);
-      return { ...(res.ok.length && !isStdNow ? { plan: res.ok } : {}), ...(Object.keys(pr).length ? { prices: pr } : {}), ...(!r.old ? { d0: Math.round((r.disc || 0) * 1000) / 1000 } : x.d0 != null ? { d0: x.d0 } : {}), ...(city && LX.norm(city) !== LX.norm(cityAuto()) ? { city } : {}), ...(Math.abs(sum - s0) > 0.005 ? { sum } : {}), ...(bi ? { bonusInv: bi } : {}), disc: Number($('#ivD', m.el).value) || 0, bonus: $('#ivB', m.el).value.trim(), cond: $('#ivC', m.el).value.trim(), spec: $('#ivS', m.el).checked || !!bi, ok: UI.localDate(Date.now()), ...(x.stored ? { stored: x.stored } : {}) };
+      return { ...(res.ok.length && !isStdNow ? { plan: INVO.fitPlan(res.ok, sum) } : {}), ...(Object.keys(pr).length ? { prices: pr } : {}), ...(!r.old && !r.noDisc && INVO.isLive(r.id) ? { d0: Math.round((r.disc || 0) * 1000) / 1000 } : x.d0 != null ? { d0: x.d0 } : {}), ...(city && LX.norm(city) !== LX.norm(cityAuto()) ? { city } : {}), ...(Math.abs(sum - s0) > 0.005 ? { sum } : {}), ...(bi ? { bonusInv: bi } : {}), disc: Number($('#ivD', m.el).value) || 0, bonus: $('#ivB', m.el).value.trim(), cond: $('#ivC', m.el).value.trim(), spec: $('#ivS', m.el).checked || !!bi, ok: UI.localDate(Date.now()), ...(x.stored ? { stored: x.stored } : {}) };
     };
     $('#ivOk', m.el).onclick = () => { const v = collect(); if (!v) return; INVO.save(r, v); m.close(); EXT_PAGES.invo(el); };
     $('#ivPr', m.el).onclick = () => { const v = collect(); if (!v) return; v.spec = true; INVO.save(r, v); m.close(); EXT_PAGES.invo(el); const nx = INVO.cfg().orders[r.id]; INVO.preview([{ ...r, s: INVO.sumOf(nx, s0), s0, x: nx }]); };
@@ -570,7 +591,7 @@ const INVO = {
     const id = String(o.id), r = map ? map.get(id) : INVO.list().find(x => x.id === id);
     if (r) return r;
     const s0 = Math.round(((o.sum ?? o.s) - (o.ret || 0)) * 100) / 100, x = INVO.cfg().orders[id] || {};
-    return { id, d: o.date || o.d, client: o.client, agent: o.agent || '', s: INVO.sumOf(x, s0), s0, disc: 0, bonusItems: [], auto: false, x };
+    return { id, d: o.date || o.d, client: o.client, agent: o.agent || '', s: INVO.sumOf(x, s0), s0, disc: o.disc || 0, noDisc: o.disc == null, bonusItems: [], auto: false, x };
   },
   // a hidden element for the dialog of an invoice: when it saves, the page behind it asks to draw itself again into this element
   sink(after) {
@@ -598,7 +619,7 @@ const INVO = {
     $('#ocX', m.el).onclick = m.close;
     $('#ocD', m.el).onclick = () => INVO.preview([r]);
     $('#ocC', m.el).onclick = () => { if (typeof CARD !== 'undefined') CARD.open(r.client); };
-    $('#ocT', m.el).onclick = () => { m.close(); INVO.dialog(r, INVO.sink(() => { if (after) after(); INVO.orderCard(INVO.rowOf({ id: r.id, date: r.d, client: r.client, agent: r.agent, sum: r.s }), after); })); };
+    $('#ocT', m.el).onclick = () => { m.close(); INVO.dialog(r, INVO.sink(() => { if (after) after(); INVO.orderCard(INVO.rowOf({ id: r.id, date: r.d, client: r.client, agent: r.agent, sum: r.s0 ?? r.s, ...(r.noDisc ? {} : { disc: r.disc }) }), after); })); };
   },
 };
 
@@ -655,11 +676,11 @@ EXT_PAGES.invo = async el => {
   body.querySelectorAll('[data-pr]').forEach(b => b.onclick = () => INVO.preview([byId(b.dataset.pr)]));
   body.querySelectorAll('.iv-clamp').forEach(d => d.onclick = () => d.classList.toggle('open'));
   body.querySelectorAll('[data-okstd]').forEach(b => b.onclick = () => { const r = byId(b.dataset.okstd); INVO.save(r, { disc: r.disc, spec: false }); re(); });
-  body.querySelectorAll('[data-st]').forEach(b => b.onclick = () => { const x = c.orders[b.dataset.st]; if (!x) return; if (x.stored) delete x.stored; else x.stored = UI.localDate(Date.now()); CRMLocal.touch(); re(); });
+  body.querySelectorAll('[data-st]').forEach(b => b.onclick = () => { const x = INVO.cfg().orders[b.dataset.st]; if (!x) return; x.at = new Date().toISOString(); if (x.stored) delete x.stored; else x.stored = UI.localDate(Date.now()); CRMLocal.touch(); re(); });
   body.querySelectorAll('[data-sel]').forEach(b => b.onchange = () => { if (b.checked) INVO.sel.add(b.dataset.sel); else INVO.sel.delete(b.dataset.sel); });
   const allBox = $('#ivAll', body); if (allBox) allBox.onchange = () => { body.querySelectorAll('[data-sel]').forEach(b => { b.checked = allBox.checked; if (b.checked) INVO.sel.add(b.dataset.sel); else INVO.sel.delete(b.dataset.sel); }); };
   const ps = $('#ivPrSel', body); if (ps) ps.onclick = () => { const l = all.filter(r => INVO.sel.has(r.id)); if (!l.length) return toast('Отметьте накладные галочкой слева'); INVO.preview(l); };
-  const sa = $('#ivStdAll', body); if (sa) sa.onclick = () => { if (!confirm(`Оставить стандартный срок у ${newStd.length} обычных накладных?${F.tgAgent !== false ? ' Агенты получат их в Telegram в PDF.' : ''}`)) return; const d = UI.localDate(Date.now()); for (const r of newStd) c.orders[r.id] = { ...(c.orders[r.id] || {}), disc: r.disc, spec: false, ok: d, snap: { c: r.client, a: r.agent, d: r.d, s: r.s } }; for (const r of newStd) INVO.keep(r.id, r); INVO.prune(); INST.changed('Стандартный срок подтверждён: ' + newStd.length); INVO.auto(newStd); re(); };
+  const sa = $('#ivStdAll', body); if (sa) sa.onclick = () => { if (!confirm(`Оставить стандартный срок у ${newStd.length} обычных накладных?${F.tgAgent !== false ? ' Агенты получат их в Telegram в PDF.' : ''}`)) return; const d = UI.localDate(Date.now()), at = new Date().toISOString(), O = INVO.cfg().orders; for (const r of newStd) O[r.id] = { ...(O[r.id] || {}), disc: r.disc, spec: false, ok: d, at, snap: { c: r.client, a: r.agent, d: r.d, s: r.s, s0: r.s0 ?? r.s } }; for (const r of newStd) INVO.keep(r.id, r); INVO.prune(); INST.changed('Стандартный срок подтверждён: ' + newStd.length); INVO.auto(newStd); re(); };
   const fs = $('#ifSave', body); if (fs) fs.onclick = () => { Object.assign(F, { company: $('#ifC', body).value.trim(), city: $('#ifT', body).value.trim(), cities: $('#ifA', body).value.trim(), std: Number($('#ifS', body).value) || 0, signers: $('#ifG', body).value.split('\n').map(s => s.trim()).filter(Boolean) }); CRMLocal.touch(); toast('Форма сохранена'); re(); };
   const dm = $('#ifDemo', body); if (dm) dm.onclick = () => { const d = UI.localDate(Date.now()); INVO.preview([{ id: '12345', d, client: 'Пример клиента', agent: 'Агент', s: 1500, disc: 15, bonusItems: ['Акция 2+1: Масло Mitanol 5W-30 4 л × 2', 'Сервисная книжка × 10'], x: { plan: [{ d: INVO.addMonths(d, 1), s: 750 }, { d: INVO.addMonths(d, 2), s: 750 }], cond: 'Mitanol 5W-30 — $20 за шт.' } }]); };
 };

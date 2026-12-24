@@ -147,6 +147,7 @@ const WC = {
         last.status = 'new'; last.recount = []; last.recountAt = m.at; if (m.result) { last.result = m.result; last.round = 2; } return true;
       }
     }
+    if (c.subs.some(s => s.id === Date.parse(m.at) + '-' + m.who && !!s.partial === !!m.partial)) return true; // the same message read a second time (two devices, or it could not be removed from the inbox)
     c.subs.push({ id: Date.parse(m.at) + '-' + m.who, who: m.who, name: m.name, warehouse: m.warehouse, day, start_at: m.start_at, at: m.at, partial: !!m.partial, short: !!m.short, again: !!m.again, total_items: m.total_items || 0, items: m.items, photo: m.photo || '', comment: m.comment || '', status: m.result === 'recount' ? 'recount' : 'new', recount: m.result === 'recount' ? (m.recount || []) : [], ...(m.result ? { result: m.result, round: m.round || 1 } : {}) });
     c.subs = c.subs.slice(-400);
     return true;

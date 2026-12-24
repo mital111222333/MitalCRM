@@ -52,3 +52,7 @@ test('reminders: a count from the login counts; three calls a day; nobody is wri
   assert.deepEqual(run('10:00'), [['33'], 1]); assert.deepEqual(run('10:05'), [[], 0]);
   assert.deepEqual(run('12:00'), [['33'], 1]); assert.deepEqual(run('12:05'), [[], 0]);
 });
+test('the same count read from the inbox twice is one count', () => {
+  ext.wcount = { deadline: '10:00', stores: {}, subs: [] }; const m = { who: '11', name: 'A', warehouse: 'W', at: '2026-12-19T04:30:00.000Z', items: [] };
+  WC.apply(m); WC.apply({ ...m, again: false }); WC.apply({ ...m, at: '2026-12-19T05:30:00.000Z' }); assert.equal(ext.wcount.subs.length, 2);
+});

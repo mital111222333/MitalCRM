@@ -46,18 +46,23 @@ async function page(S, ls = new Map()) {
     navigator: { userAgent: 'x', platform: 'x' }, location: { hash: '', origin: 'http://x', href: 'http://x/', pathname: '/' }, addEventListener() {}, dispatchEvent() {},
     localStorage: { getItem: k => (ls.has(k) ? ls.get(k) : null), setItem: (k, v) => ls.set(k, String(v)), removeItem: k => ls.delete(k) },
     document: { ...el(), hidden: false, createElement: el, getElementById: () => el(), querySelector: () => null, addEventListener() {}, dispatchEvent() {}, body: el(), head: el(), documentElement: el() },
-    indexedDB: { open() { const r = {}; setTimeout(() => { r.result = { transaction: () => { const tx = { objectStore: () => ({ get: () => { const g = {}; setTimeout(() => g.onsuccess()); return g; }, put() { setTimeout(() => tx.oncomplete()); } }) }; return tx; } }; r.onsuccess(); }); return r; } },
+    indexedDB: { open(name) {
+      const r = {}, disk = ls.disk && (ls.disk[name] ||= {}); // ls.disk — the browser's own storage, kept between openings of the page
+      setTimeout(() => { r.result = { transaction: () => { const tx = { objectStore: () => ({ get: k => { const g = {}; setTimeout(() => { if (disk && k in disk) g.result = structuredClone(disk[k]); g.onsuccess?.(); }); return g; }, put(v, k) { if (disk) disk[k] = structuredClone(v); setTimeout(() => tx.oncomplete()); } }) }; return tx; } }; r.onsuccess(); });
+      return r; } },
     fetch: async () => ({ ok: false }), toast() {}, esc: s => s, INBOX_HANDLERS: {}, EXT_PAGES: {},
     LX: { agentName: n => n, d: () => [], st: () => null, has: () => false },
     UI: { dateRu: d => d, localDate: ms => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; } },
-    CRMEngine: { createEngine: o => { onChange = o.onChange; return { getState: () => state, importState: x => { state = clone(x); onChange(); }, summary: () => ({ wh: 1, ag: 0, tasks: 0 }) }; } },
+    CRMEngine: { createEngine: o => { onChange = o.onChange; if (ls.disk && o.state) state = clone(o.state); return { getState: () => state, importState: x => { state = clone(x); onChange(); }, summary: () => ({ wh: 1, ag: 0, tasks: 0 }) }; } },
     AUTH: { sb: S.sb, profile: { id: 'me', role: 'admin' } },
   };
   ctx.window = ctx; ctx.window.fetch = ctx.fetch; ls.set('crm_ws_owner', 'me');
   vm.createContext(ctx);
+  if (!SRC) vm.runInContext(read('merge.js'), ctx);
   vm.runInContext(read('static-api.js'), ctx);
-  if (S.row) state = JSON.parse(await new Response(new Blob([S.files[`me/v${S.row.version}.json.gz`]]).stream().pipeThrough(new DecompressionStream('gzip'))).text()).state;
-  if (S.row) ls.set('crm_cloud_sha', 'sb' + S.row.version);
+  if (ls.disk?.['mital-crm']?.v1) await wait(30);
+  else if (S.row) state = JSON.parse(await new Response(new Blob([S.files[`me/v${S.row.version}.json.gz`]]).stream().pipeThrough(new DecompressionStream('gzip'))).text()).state;
+  if (S.row && !ls.disk?.['mital-crm']?.v1) ls.set('crm_cloud_sha', 'sb' + S.row.version);
   vm.runInContext(read('cloud.js'), ctx); vm.runInContext(read('disc.js') + '\n;window.DS=DS;', ctx);
   await wait(60);
   return { ctx, DS: ctx.DS, CLOUD: ctx.CLOUD, abs: () => clone(ctx.CRMLocal.ext().disc.abs || {}), auto: () => { ctx.CRMLocal.ext().tick = Math.random(); ctx.CRMLocal.autoTouch(); } };
@@ -136,4 +141,49 @@ test('a request taken on one device survives the version of another; the later d
   a.DS.decide('r1', 'ok'); await wait(30); b.DS.decide('r1', 'no'); await wait(900);
   await a.CLOUD.sync({ quiet: true }); await b.CLOUD.sync({ quiet: true }); await wait(400);
   assert.equal(req(a).st, 'no'); assert.equal(req(b).st, 'no'); assert.equal(a.abs()[day]?.[A], undefined);
+});
+
+// ---------- contracts of invoices («Накладные»): 24.12.2026 an older copy of another browser replaced №5583, №5585 and №5589 ----------
+const inst = p => (p.ctx.CRMLocal.ext().inst ||= { orders: {}, contracts: [] });
+const deal = (p, id, v) => { inst(p).orders[id] = { ok: '2026-12-23', at: new Date().toISOString(), ...v }; p.ctx.CRMLocal.touch(); };
+const cloudInst = async S => JSON.parse(await new Response(new Blob([S.files[`me/v${S.row.version}.json.gz`]]).stream().pipeThrough(new DecompressionStream('gzip'))).text()).state.ext.inst;
+test('№5589: a browser with an older copy and its own unsent change does not remove the contract, nothing is asked', async () => {
+  const S = server(), edge = await page(S); deal(edge, 5007, { disc: 10 }); await wait(400);
+  const ls = new Map(), ya = await page(S, ls);
+  deal(edge, 5589, { disc: 30, sum: 180.09, cond: 'НАХТГА' }); await wait(500);
+  deal(ya, 5600, { disc: 5 }); await wait(900); await edge.CLOUD.sync({ quiet: true }); await wait(300);
+  assert.notEqual(ya.CLOUD.status().status, 'conflict');
+  for (const o of [(await cloudInst(S)).orders, inst(edge).orders, inst(ya).orders]) { assert.equal(o[5589]?.sum, 180.09); assert.equal(o[5589].cond, 'НАХТГА'); assert.equal(o[5600]?.disc, 5); assert.equal(o[5007].disc, 10); }
+});
+test('the first start after the update: an old copy with unsent changes, the common version is not known — nothing newer is lost', async () => {
+  const S = server(), edge = await page(S), I = inst(edge); I.days = 30; deal(edge, 5007, { disc: 10, at: undefined, ok: '2026-11-16' }); await wait(500);
+  const old = JSON.parse(JSON.stringify(edge.ctx.CRMLocal.engine.getState())), v = S.row.version; old.ext.inst.orders[5600] = { ok: '2026-12-23', disc: 5 };
+  inst(edge).days = 45; deal(edge, 5007, { disc: 25 }); deal(edge, 5589, { disc: 30, sum: 180.09 }); await wait(500);
+  const ls = new Map([['crm_cloud_sha', 'sb' + v], ['crm_cloud_dirty', '1']]); ls.disk = { 'mital-crm': { v1: old } }; // what the browser holds from the previous version of the CRM
+  const ya = await page(S, ls); await wait(900); const c = await cloudInst(S);
+  for (const i of [c, inst(ya)]) { assert.equal(i.orders[5589]?.sum, 180.09); assert.equal(i.orders[5007].disc, 25); assert.equal(i.orders[5600]?.disc, 5); assert.equal(i.days, 45); }
+});
+test('the same invoice on two devices: the later one wins; an edit made while LINKO data loads is kept', async () => {
+  const S = server(), a = await page(S); deal(a, 1, { disc: 10 }); await wait(400); const b = await page(S);
+  deal(a, 1, { disc: 20, at: '2026-12-24T10:00:00Z' }); await wait(500);
+  let go; const job = b.CLOUD.auto(() => new Promise(r => { go = r; })); deal(b, 1, { disc: 30, at: '2026-12-24T11:00:00Z' }); deal(b, 2, { disc: 7 }); await wait(700); go(); await job; await wait(700);
+  const o = (await cloudInst(S)).orders; assert.equal(o[1].disc, 30); assert.equal(o[2].disc, 7);
+});
+test('a click on a page drawn before the data was replaced is not lost', async () => {
+  const S = server(), a = await page(S); deal(a, 1, { disc: 10 }); await wait(400); const b = await page(S), c = inst(b);
+  deal(a, 2, { disc: 5 }); await wait(400); await b.CLOUD.sync({ quiet: true });
+  c.orders[1].stored = '2026-12-24'; b.ctx.CRMLocal.touch(); await wait(600);
+  const o = (await cloudInst(S)).orders; assert.equal(o[1].stored, '2026-12-24'); assert.equal(o[2].disc, 5);
+});
+test('№5589 as it happened: a browser closed with an unsent change is opened the next morning — both contracts stay, an old deletion too', async () => {
+  const S = server(), edge = await page(S); deal(edge, 1, { disc: 10 }); deal(edge, 5007, { disc: 10, at: '2026-12-22T10:00:00Z' }); await wait(500);
+  const ls = new Map(); ls.disk = {}; const ya = await page(S, ls); deal(ya, 77, { disc: 3 }); await wait(500); // it works, then the net is gone and it is closed
+  const push = S.sb; S.sb.from = (f => t => { if (S.off) throw new Error('Failed to fetch'); return f(t); })(push.from);
+  await edge.CLOUD.sync({ quiet: true }); await wait(200);
+  S.off = true; deal(ya, 5600, { disc: 5 }); await wait(500); ya.ctx.AUTH.sb = null; S.off = false;
+  delete inst(edge).orders[77]; deal(edge, 5007, { disc: 25 }); deal(edge, 5589, { disc: 30, sum: 180.09, cond: 'НАХТГА' }); await wait(600);
+  const again = await page(S, ls); await wait(900); const o = (await cloudInst(S)).orders;
+  assert.notEqual(again.CLOUD.status().status, 'conflict');
+  assert.equal(o[5589]?.cond, 'НАХТГА'); assert.equal(o[5600]?.disc, 5); assert.equal(o[5007].disc, 25); assert.equal(o[77], undefined);
+  assert.equal(inst(again).orders[5589].sum, 180.09);
 });

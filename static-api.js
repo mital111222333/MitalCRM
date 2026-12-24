@@ -7,8 +7,11 @@
     r.onupgradeneeded = () => r.result.createObjectStore(STORE);
     r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
   });
-  const idbGet = async () => { const db = await idb(); return new Promise((res, rej) => { const q = db.transaction(STORE).objectStore(STORE).get(KEY); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); };
-  const idbPut = async v => { const db = await idb(); return new Promise((res, rej) => { const tx = db.transaction(STORE, 'readwrite'); tx.objectStore(STORE).put(v, KEY); tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); }); };
+  const idbGet = async () => { const db = await idb(); return new Promise((res, rej) => { const st = db.transaction(STORE).objectStore(STORE), w = st.get(VER), q = st.get(KEY); q.onsuccess = () => { stored = w.result; res(q.result); }; q.onerror = () => rej(q.error); }); };
+  // the cloud version the data belongs to is written together with the data: two tabs share this store, and data of an old tab under the version
+  // number of a newer one would be sent over the new version without a question (cloud.js)
+  const VER = 'v1-cloud'; let stored;
+  const idbPut = async (v, unsent) => { const db = await idb(); return new Promise((res, rej) => { const tx = db.transaction(STORE, 'readwrite'), st = tx.objectStore(STORE); st.put(v, KEY); if (window.CLOUD?.version) st.put({ sha: CLOUD.version(), unsent: !!unsent }, VER); tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); }); };
 
   let engine = null, timer = null, dirty = false, lastSaved = null, saveError = null;
   let writing = null; // a write on its way: «saved» means that one has finished too (cloud.js relies on it before replacing the data)
@@ -17,7 +20,7 @@
     if (!dirty || !engine) return;
     dirty = false; clearTimeout(timer);
     let done; writing = new Promise(r => { done = r; });
-    try { await idbPut(engine.getState()); lastSaved = new Date(); saveError = null; window.CLOUD?.changed(); }
+    try { await idbPut(engine.getState(), true); lastSaved = new Date(); saveError = null; window.CLOUD?.changed(); }
     catch (e) { saveError = e; dirty = true; if (typeof toast === 'function') toast('Не удалось сохранить данные в браузере: ' + (e.message || e) + '. Скачайте резервную копию (раздел «Данные»).'); }
     finally { writing = null; done(); }
   };
@@ -152,8 +155,14 @@
     // When an edit of yours is still waiting to be saved, everything stays yours — nothing of yours can be dropped.
     autoTouch: () => (window.CLOUD?.auto && !dirty ? CLOUD.auto(async () => schedule()).catch(() => {}) : schedule()),
     ext: () => engine.getState().ext,
+    stored: () => stored, // { sha, unsent } of the data read at the start
+    keep: () => idbPut(engine.getState(), dirty || !!window.CLOUD?.status().dirty), // the same data, now of a newer cloud version
     // replace everything with a state that came from the cloud: saved locally, but not sent back
-    replaceFromCloud: async st => { engine.importState(st); GRACE.fix(engine.getState()); dirty = false; clearTimeout(timer); await idbPut(engine.getState()); lastSaved = new Date(); },
+    replaceFromCloud: async st => {
+      const was = engine.getState().ext; engine.importState(st);
+      const S = engine.getState(); if (window.MERGE && was && S.ext !== was) { const lx = S.ext.lx; was.lx = lx; S.ext = MERGE.graft(was, S.ext); if (lx === undefined) delete S.ext.lx; } // open pages keep their references
+      GRACE.fix(engine.getState()); dirty = false; clearTimeout(timer); await idbPut(engine.getState(), false); lastSaved = new Date();
+    },
     grace: GRACE,
     request: (method, path, body) => engine.request(method, path, { json: body || {} }).then(r => (method === 'POST' && /^\/api\/ag\/(upload|uploads\/)/.test(path) && graceFix(), r)).then(r => (path.startsWith('/api/ag/dashboard') ? applyAgentPlans(r.json) : r.json)),
   };
