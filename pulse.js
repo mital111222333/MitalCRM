@@ -138,32 +138,31 @@ const PULSE = {
     const Q = await MY.cached(); if (Q.empty || !Q.d) return '';
     const t0 = PULSE.t0(), one = agent || D.scope !== 'all' ? Q.d.agents.filter(a => PULSE.mine(D, agent, X, a.agent)) : Q.d.agents;
     if (!one.length) return '';
-    const d = { ...Q.d, agents: one }, ok = new Set(one.map(a => PULSE.nk(a.agent))), T = agTotals(d), up = d.upload, S = LX.has() ? PULSE.daySums(t0) : null;
+    const d = { ...Q.d, agents: one }, ok = new Set(one.map(a => PULSE.nk(a.agent))), T = agTotals(d), S = LX.has() ? PULSE.daySums(t0) : null;
     let today = null;
     if (S) {
       const s = PULSE.zero(); for (const [k, x] of S) if (one === Q.d.agents || ok.has(k)) { s.orders += x.orders; s.paid += x.paid; }
-      const P = PLAN.from(t0), left = P === up.period_from ? REP.days(t0, PLAN.end(P)) + 1 : 0, inc = up.taken_at >= t0; // days left with today
-      const grace = PLAN.day() === 16 && REP.days(P, t0) < (CRMLocal.grace?.DAYS || 0); // the 16th–17th: the money still belongs to the period that has ended
-      const need = (plan, fact, now) => (left > 0 && plan > 0 ? Math.max(0, plan - fact + (inc ? now : 0)) / left : 0); // what was needed this morning
-      today = { sold: s.orders, paid: s.paid, needSold: need(T.plan, T.sold, s.orders), needPaid: grace ? 0 : need(T.pool, T.paid, s.paid), grace };
+      const grace = PLAN.day() === 16 && REP.days(PLAN.from(t0), t0) < (CRMLocal.grace?.DAYS || 0); // the 16th–17th: the money still belongs to the period that has ended
+      today = { sold: s.orders, paid: s.paid, grace };
     }
     return PULSE.strip(d, T, today, agent ? one.map(a => a.agent).join(', ') : '');
   },
   // one low row: the period, sales, collection; the white mark on a bar — where the team should be by the calendar
   strip(d, T, today, who) {
     const f = UI.fmt0, fc = d.forecast, pace = agPace(d), end = fc.period_end || d.upload.period_to;
-    const g = (title, now, plan, word, day, need, grace) => {
+    const g = (title, now, plan, word, day, grace) => {
       const p = plan > 0 ? now / plan : null, tone = p === null ? '' : p >= 1 ? ' ok' : pace !== null && p < pace * 0.6 ? ' lag' : pace !== null && p < pace * 0.9 ? ' mid' : '';
       const left = plan ? (now < plan ? `осталось ${word} <b>$${f(plan - now)}</b>` : '<b>план закрыт ✓</b>') : 'план не задан';
-      const t = day == null ? '' : `сегодня <b>$${f(day)}</b>${need > 0 ? (day >= need ? ' ✓' : ` из $${f(need)}`) : grace ? ' (16–17 числа — в прошлый период)' : ''}`;
-      return `<div class="pl-g"><div class="pl-g1"><span>${title}</span><b>$${f(now)}</b>${plan ? `<small>из $${f(plan)}</small>` : ''}${p === null ? '' : `<span class="pct-tag${tone}">${Math.round(p * 100)}%</span>`}</div>
+      // «Сегодня» — a big green tile with the sum alone: the owner looks at it first and wants no daily target next to it
+      const t = day == null ? '' : `<div class="pl-day"${grace ? ' title="Деньги 16–17 числа идут в прошлый период"' : ''}><span>Сегодня</span><b>$${f(day)}</b></div>`;
+      return `<div class="pl-g"><div class="pl-m"><div class="pl-g1"><span>${title}</span><b>$${f(now)}</b>${plan ? `<small>из $${f(plan)}</small>` : ''}${p === null ? '' : `<span class="pct-tag${tone}">${Math.round(p * 100)}%</span>`}</div>
         <div class="oilbar"><i class="${p >= 1 ? 'done' : tone === ' lag' ? 'low' : ''}" style="width:${p === null ? 0 : Math.min(p, 1) * 100}%"></i>${pace !== null && p !== null ? `<b style="left:calc(${Math.min(pace, 1) * 100}% - 1.5px)" title="По графику: ${Math.round(pace * 100)}%"></b>` : ''}</div>
-        <div class="pl-g2">${t ? `<span>${t}</span>` : ''}<span>${left}</span></div></div>`;
+        <div class="pl-g2">${left}</div></div>${t}</div>`;
     };
     // what LINKO has today but the sums do not take in (another currency and the like) must stay visible
     const t0 = PULSE.t0(), skip = LX.has() ? LX.model().skipped.filter(p => p.date === t0 && p.amount > 0 && !/возврат/.test(p.why)) : [];
     return `<section class="hero pl-strip" aria-label="Итоги периода"><div class="pl-per" title="Данные на ${UI.dateRu(d.upload.taken_at)}"><b>${UI.dm(d.upload.period_from)} — ${UI.dm(end)}</b><span>${who ? esc(who) + ' · ' : ''}${fc.projectable ? `${fc.days_left} ${UI.plural(fc.days_left, 'день', 'дня', 'дней')} до конца` : `данные на ${UI.dm(d.upload.taken_at)}`}</span></div>
-      ${g('Продажи', T.sold, T.plan, 'продать', today?.sold, today?.needSold)}${g('Сбор', T.paid, T.pool, 'собрать', today?.paid, today?.needPaid, today?.grace)}</section>
+      ${g('Продажи', T.sold, T.plan, 'продать', today?.sold)}${g('Сбор', T.paid, T.pool, 'собрать', today?.paid, today?.grace)}</section>
       ${skip.length ? `<p class="mut fd-note pl-skip">⚠ Сегодня не вошло в сумму: ${skip.map(p => `${LX.cl(p.client)} ${UI.fmt0(p.amount)} ${esc(p.cur)} (${esc(p.why)})`).join(' · ')}</p>` : ''}`;
   },
 
@@ -210,10 +209,14 @@ const PULSE = {
     const s = document.createElement('style'); s.id = 'plCss';
     s.textContent = `#fdHero .pl-strip{display:grid;grid-template-columns:auto minmax(0,1fr) minmax(0,1fr);gap:6px 28px;align-items:center;padding:10px 18px;margin:0 0 12px;border-radius:16px}
 .pl-per{display:flex;flex-direction:column;gap:2px;white-space:nowrap}.pl-per b{font-size:16px;color:#fff}.pl-per span{font-size:12.5px;color:rgba(255,255,255,.85);max-width:240px;overflow:hidden;text-overflow:ellipsis}
-.pl-g{min-width:0}.pl-g1{display:flex;align-items:baseline;gap:8px;color:rgba(255,255,255,.85);font-size:13px}.pl-g1 b{font-size:20px;color:#fff;font-variant-numeric:tabular-nums}.pl-g1 small{color:rgba(255,255,255,.85)}.pl-g1 .pct-tag{margin-left:auto}
-.pl-g .oilbar{height:7px;margin:5px 0}.pl-g2{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 12px;font-size:12.5px;color:rgba(255,255,255,.88)}.pl-g2 b{color:#fff;font-variant-numeric:tabular-nums}
+.pl-g{min-width:0;display:flex;align-items:stretch;gap:16px}.pl-m{flex:1;min-width:0}.pl-g1{display:flex;align-items:baseline;gap:8px;color:rgba(255,255,255,.85);font-size:13px}.pl-g1 b{font-size:20px;color:#fff;font-variant-numeric:tabular-nums}.pl-g1 small{color:rgba(255,255,255,.85)}.pl-g1 .pct-tag{margin-left:auto}
+.pl-g .oilbar{height:7px;margin:5px 0}.pl-g2{font-size:12.5px;color:rgba(255,255,255,.88)}.pl-g2 b{color:#fff;font-variant-numeric:tabular-nums}
+.pl-day{flex:0 0 250px;box-sizing:border-box;display:flex;flex-direction:column;justify-content:center;padding:0 14px;border-radius:12px;background:rgba(48,209,88,.3);box-shadow:inset 0 0 0 1px rgba(127,240,164,.6);color:rgba(255,255,255,.92);font-size:12.5px;line-height:1.2;white-space:nowrap}
+.pl-day b{font-size:41px;line-height:1.05;letter-spacing:-.03em;color:#fff;font-variant-numeric:tabular-nums}
 .pl-skip{margin:-4px 0 12px}
-@media (max-width:760px){#fdHero .pl-strip{grid-template-columns:1fr 1fr;align-items:start;gap:8px 14px;padding:10px 14px}.pl-per{grid-column:1/-1;flex-direction:row;justify-content:space-between;align-items:baseline}.pl-g1{flex-wrap:wrap;gap:0 6px}.pl-g1>span:first-child{flex:1}.pl-g1 b{order:3;flex-basis:100%;font-size:18px}.pl-g1 small{order:4}.pl-g2{flex-direction:column}}`;
+@media (max-width:1400px){.pl-g{gap:12px}.pl-day{flex-basis:190px;padding:0 12px}.pl-day b{font-size:32px}}
+@media (max-width:1240px){.pl-g{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 12px;align-items:baseline}.pl-m{display:contents}.pl-g1,.pl-g .oilbar{grid-column:1/-1}.pl-day{flex-direction:row;justify-content:flex-start;align-items:baseline;gap:6px;order:1;padding:0;background:none;box-shadow:none}.pl-day b{font-size:24px;line-height:20px;color:#a6ffc0}.pl-g2{order:2;text-align:right;line-height:1.2}.pl-g .oilbar{margin-bottom:3px}}
+@media (max-width:760px){#fdHero .pl-strip{grid-template-columns:1fr 1fr;align-items:start;gap:8px 14px;padding:10px 14px}.pl-per{grid-column:1/-1;flex-direction:row;justify-content:space-between;align-items:baseline}.pl-g1{flex-wrap:wrap;gap:0 6px}.pl-g1>span:first-child{flex:1}.pl-g1 b{order:3;flex-basis:100%;font-size:18px}.pl-g1 small{order:4}.pl-g{grid-template-columns:minmax(0,1fr)}.pl-g .oilbar{margin-bottom:6px}.pl-day{flex-direction:column;align-items:stretch;gap:2px;margin-bottom:3px}.pl-day b{font-size:24px;line-height:1}.pl-g2{text-align:left}}`;
     document.head.appendChild(s);
   },
 };
