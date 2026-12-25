@@ -27,6 +27,7 @@ const FIELD = {
   // small line icons (decorative: aria-hidden; every button also has a text label)
   I: {
     bell: 'M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.9 1.9 0 0 0 3.4 0',
+    filter: 'M4 6h16M7 12h10M10 18h4',
     gear: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM4 12h2m12 0h2M12 4v2m0 12v2M6.3 6.3l1.4 1.4m8.6 8.6 1.4 1.4m0-11.4-1.4 1.4m-8.6 8.6-1.4 1.4',
     map: 'M9 4 3 6v14l6-2 6 2 6-2V4l-6 2zM9 4v14m6-12v14',
     store: 'M3 9l1.5-5h15L21 9M3 9h18M3 9v11h18V9M9 20v-6h6v6',
@@ -504,6 +505,14 @@ const FIELD = {
 .fd-seg-c button[aria-pressed=true]{background:var(--card);box-shadow:0 1px 3px rgba(0,0,0,.18);font-weight:600}
 .fd-seg-c button:focus-visible,.fd-link:focus-visible,.fd-hc:focus-visible,.fd-now:focus-visible,.fd-chip:focus-visible{outline:2px solid var(--tint);outline-offset:2px}
 .fd-bar select,.fd-bar input[type=date]{min-height:40px;max-width:100%}
+.fd-flt{display:none}.fd-pan{display:contents}
+@media (max-width:900px){.fd-bar{flex-wrap:wrap;gap:8px;justify-content:space-between}.fd-ttl{flex:1;min-width:0;margin:0}.fd-ttl h2{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.fd-flt{position:relative;display:inline-flex;align-items:center;gap:6px;flex:none;min-height:40px;padding:0 14px;border:0;border-radius:20px;background:var(--fill);color:var(--tint);font:inherit;font-size:14px;font-weight:600;cursor:pointer}
+.fd-flt[aria-expanded=true]{background:color-mix(in srgb,var(--tint) 22%,transparent)}.fd-flt:focus-visible{outline:2px solid var(--tint);outline-offset:2px}
+.fd-flt.on::after{content:'';position:absolute;top:1px;right:3px;width:10px;height:10px;border-radius:50%;background:#f0a030}
+.fd-pan{display:none;flex:1 0 100%;flex-direction:column;gap:8px}.fd-pan.open{display:flex}
+.fd-pan .fd-seg-c{display:flex;flex-wrap:nowrap}.fd-pan .fd-seg-c>*{flex:1 1 auto;justify-content:center;white-space:nowrap;padding-left:8px;padding-right:8px}.fd-pan select{width:100%}
+.fd-pan .fd-acts{margin:0}.fd-pan .fd-acts .btn{flex:1 1 auto;justify-content:center;padding-left:10px;padding-right:10px}}
 .fd-kpis{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(170px,100%),1fr));gap:10px;margin:0 0 16px}
 .fd-kpi{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;display:flex;flex-direction:column;gap:2px;min-width:0}
 .fd-kpi span,.fd-kpi small{font-size:12px;color:var(--text-2,var(--muted))}.fd-kpi b{font-size:24px;font-variant-numeric:tabular-nums;line-height:1.25}
@@ -661,18 +670,25 @@ EXT_PAGES.field = async el => {
   const S = FIELD.st;
   S.period = ['today', 'yesterday'].includes(FIELD.ls('period')) ? FIELD.ls('period') : 'today';
   const PER = [['today', 'Сегодня'], ['yesterday', 'Вчера']];
+  // 25.12: on the phone the day, the agent and the buttons sit behind one small «Фильтр» button (.fd-pan opens under it)
   // 21.12: the title, the day, the agent and the buttons — one row, the rest of the screen is for the agents
   el.innerHTML = `<div class="fd-bar"><div class="fd-ttl"><h2>Пульс</h2><span class="mut" id="fdSub">Загружаю…</span></div>
-      <div class="fd-seg-c" role="group" aria-label="День">${PER.map(([v, t]) => `<button type="button" data-p="${v}" aria-pressed="${S.period === v}">${t}</button>`).join('')}
+      <button class="fd-flt" id="fdFlt" type="button" aria-expanded="false" aria-controls="fdPan">${FIELD.ic('filter')} Фильтр</button>
+      <div class="fd-pan" id="fdPan"><div class="fd-seg-c" role="group" aria-label="День">${PER.map(([v, t]) => `<button type="button" data-p="${v}" aria-pressed="${S.period === v}">${t}</button>`).join('')}
       <label class="fd-cal" id="fdCal">${FIELD.ic('cal')}<span id="fdCalT">Календарь</span><input type="date" id="fdDayPick" aria-label="Выбрать день в календаре"></label></div>
       <select id="fdAgent" aria-label="Агент"><option value="">Все агенты</option></select>
       <select id="fdScope" hidden aria-label="Чьи агенты"></select>
-      <span class="fd-acts"><button class="btn gray" id="fdBell" type="button" hidden>${FIELD.ic('bell')} Уведомления</button><button class="btn gray" id="fdSet" type="button" hidden>${FIELD.ic('gear')} Настройки</button><a class="btn gray" href="#/gps">${FIELD.ic('map')} Карта</a></span></div>
+      <span class="fd-acts"><button class="btn gray" id="fdBell" type="button" hidden>${FIELD.ic('bell')} Уведомления</button><button class="btn gray" id="fdSet" type="button" hidden>${FIELD.ic('gear')} Настройки</button><a class="btn gray" href="#/gps">${FIELD.ic('map')} Карта</a></span></div></div>
     <div id="fdHero"></div><div id="fdBody"></div>`;
   const t = FIELD.today(), pick = $('#fdDayPick', el);
   pick.max = t;
   // the calendar button shows the chosen day; «Сегодня» / «Вчера» light up when the day is one of them
+  const flt = $('#fdFlt', el), openFlt = on => { $('#fdPan', el).classList.toggle('open', on); flt.setAttribute('aria-expanded', String(on)); };
+  // the dot on «Фильтр»: something other than «today, all agents» is chosen
+  const markFlt = () => { const on = S.period !== 'today' || !!S.agent; flt.classList.toggle('on', on); flt.setAttribute('aria-label', on ? 'Фильтр (выбран)' : 'Фильтр'); };
+  flt.onclick = () => openFlt(flt.getAttribute('aria-expanded') !== 'true');
   const showDay = () => {
+    markFlt();
     const [d] = FIELD.range();
     pick.value = d;
     el.querySelectorAll('[data-p]').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.p === S.period)));
@@ -709,11 +725,12 @@ EXT_PAGES.field = async el => {
     }
     if (S.agent && !D.agents.some(a => a.id === S.agent)) S.agent = '';
     $('#fdAgent', el).innerHTML = `<option value="">Все агенты (${D.agents.length})</option>${D.agents.map(a => `<option value="${esc(a.id)}" ${a.id === S.agent ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}`;
+    markFlt();
     $('#fdSet', el).hidden = !D.cfg.length;
     const [a, b] = D.range;
     if (typeof RPT !== 'undefined') RPT.css();
     const view = { ...D, agents: S.agent ? D.agents.filter(x => x.id === S.agent) : D.agents, rows: S.agent ? D.rows.filter(r => r.device_id === S.agent) : D.rows, live: S.agent ? D.live.filter(r => r.device_id === S.agent) : D.live };
-    $('#fdSub', el).textContent = `${a === b ? FIELD.dlabel(a, true) : FIELD.dlabel(a) + ' – ' + FIELD.dlabel(b)} · агентов: ${view.agents.length}`;
+    $('#fdSub', el).textContent = `${a === b ? FIELD.dlabel(a, true) : FIELD.dlabel(a) + ' – ' + FIELD.dlabel(b)} · ${S.agent ? view.agents[0].name : 'агентов: ' + view.agents.length}`;
     // the opened day: a click, or the last day of the agent picked above
     let focus = S.focus && view.agents.some(x => x.id === S.focus.device) && S.focus.day >= a && S.focus.day <= b ? S.focus : null;
     if (!focus && S.agent) { const last = [...D.days].reverse().find(d => view.rows.some(r => r.day === d)); if (last) focus = { device: S.agent, day: last }; }
@@ -736,7 +753,7 @@ EXT_PAGES.field = async el => {
   };
   el.addEventListener('click', e => {
     const p = e.target.closest('[data-p]');
-    if (p) { S.period = p.dataset.p; FIELD.ls('period', S.period); S.focus = null; showDay(); draw(); return; }
+    if (p) { S.period = p.dataset.p; FIELD.ls('period', S.period); S.focus = null; showDay(); openFlt(false); draw(); return; }
     const rt = e.target.closest('[data-fdr]');
     if (rt && D) { AROUTE.open(D, rt.dataset.fdr); return; }
     const c = e.target.closest('[data-fda]');
@@ -759,11 +776,11 @@ EXT_PAGES.field = async el => {
     const d = e.target.value; if (!d) return;
     S.day = d > t ? t : d; S.period = S.day === FIELD.today() ? 'today' : S.day === FIELD.addDays(FIELD.today(), -1) ? 'yesterday' : 'day';
     if (S.period !== 'day') FIELD.ls('period', S.period);
-    S.focus = null; showDay(); draw();
+    S.focus = null; showDay(); openFlt(false); draw();
   };
-  $('#fdAgent', el).onchange = e => { S.agent = e.target.value; S.focus = null; draw(); };
-  $('#fdScope', el).onchange = e => { FIELD.ls('scope', e.target.value); S.agent = ''; S.focus = null; draw(); };
-  $('#fdSet', el).onclick = () => D && FIELD.settings(D, draw);
+  $('#fdAgent', el).onchange = e => { S.agent = e.target.value; S.focus = null; openFlt(false); draw(); };
+  $('#fdScope', el).onchange = e => { FIELD.ls('scope', e.target.value); S.agent = ''; S.focus = null; openFlt(false); draw(); };
+  $('#fdSet', el).onclick = () => { openFlt(false); if (D) FIELD.settings(D, draw); };
   await draw();
   // live refresh every 30 s while today is shown; not while a day is opened (it would rebuild the map under the person)
   FIELD.timer = setInterval(() => { if (FIELD.range()[1] >= FIELD.today() && !document.hidden && !S.focus && !S.agent && !window.RPT?.playing?.(el)) draw(true); }, 30000);
