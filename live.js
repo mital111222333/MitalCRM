@@ -111,7 +111,7 @@ window.LIVE = (() => {
   // «Пульс» (field.js) shows no LINKO live data and refreshes itself; rebuilding it reloads it from scratch,
   // the page is short while loading, so the person reading an agent's day was thrown to the top. The same for the agents'
   // reports and the agents' chat (agentday.js, agentchat.js)
-  const SELF = /^#\/(field|reports|agentday|agentchat)(\?|$)/;
+  const SELF = /^#\/(field|reports|agentday|agentchat|cbot)(\?|$)/;
   async function redraw() {
     if (SELF.test(location.hash)) { owed = false; return; }
     if (busyUser() || listening() || drawing) { owed = true; return; }

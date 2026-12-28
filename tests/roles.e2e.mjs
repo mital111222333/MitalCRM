@@ -94,6 +94,7 @@ async function as(who, hash = '') {
   ok(/\$62\s?000/.test(t.replace(/ /g, ' ')), 'country sales total = 62 000');
   ok(/Фергана: сбор \$47\s?000 — по правилу найма пора взять 1/.test(t.replace(/ /g, ' ')), 'hiring rule: Fergana collected 47k → +1 agent');
   ok(await page.$('.sidenav a[data-r="country"]') !== null, 'menu has «Обзор страны»');
+  ok(await page.$('.sidenav a[data-r="cbot"]') === null, 'РОП has no «Бот клиентов»');
   await page.screenshot({ path: '/tmp/roles-rop-country.png', fullPage: true });
   await page.goto('http://localhost:8781/index.html#/audit'); await page.waitForTimeout(1500);
   const a = await page.textContent('#page');
@@ -126,6 +127,7 @@ async function as(who, hash = '') {
 {
   const { page, ctx, errors } = await as('u-sv1');
   ok(!page.url().includes('#/country'), 'supervisor does not start on the country overview');
+  ok(await page.$('.sidenav a[data-r="cbot"]') !== null, 'supervisor has «Бот клиентов»');
   ok(await page.$('.sidenav a[data-r="country"]') === null, 'supervisor has no «Обзор страны» in the menu');
   await page.goto('http://localhost:8781/index.html#/country'); await page.waitForTimeout(1200);
   ok(!page.url().includes('#/country'), 'opening #/country as supervisor sends him to his own page');

@@ -16,6 +16,7 @@
     daily: 'M7 3h10v4H7zM5 5h2m10 0h2v16H5V5M9 12h6m-6 4h4',
     kb: 'M4 5a2 2 0 0 1 2-2h12v18H6a2 2 0 0 1-2-2zM4 17a2 2 0 0 1 2-2h12M9 7h5',
     agentday: 'M8 4h8l2 2v15H6V6zM9 11h6M9 15h4M10 4V2h4v2',
+    cbot: 'M7 3h10v18H7zM10 18h4M10 7h4M10 10h4',
     agentchat: 'M4 5h16v11H9l-5 4zM8 9h8M8 12h5',
     rivals: 'M14.5 3 21 9.5M3 21l6-6M8 4l12 12M4 8l4-4M16 20l4-4',
     country: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z',
@@ -35,7 +36,7 @@
     'i-clock': 'M12 7v5l3 2M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z',
   };
   // the computer's left menu gets these too (nova.js draws its icons from the same object)
-  if (window.NV_IC) for (const k of ['daily', 'kb', 'agentday', 'agentchat', 'rivals', 'country']) if (!NV_IC[k]) NV_IC[k] = OWN[k];
+  if (window.NV_IC) for (const k of ['daily', 'kb', 'agentday', 'agentchat', 'cbot', 'rivals', 'country']) if (!NV_IC[k]) NV_IC[k] = OWN[k];
   const icon = r => (window.NV_IC && NV_IC[r]) || OWN[r] || 'M12 12h.01';
   const svg = (r, cls = 'mb-ic') => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true"><path d="${icon(r)}"/></svg>`;
 
