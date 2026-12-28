@@ -1,11 +1,11 @@
 // absence-notify — Telegram messages about «Отпроситься» (agent's cabinet me.js ↔ CRM «Дисциплина», disc.js).
 //   { act: 'new', uid }                  the agent has just sent a request → his manager, in JUMAVOY (secret TG_TOKEN)
-//   { act: 'answer', uid, st, adv, by }  the manager decided → the agent, in the team's assistant bot (secret TEAM_TG_TOKEN)
+//   { act: 'answer', uid, st, adv, by, time }  the manager decided → the agent, in the team's assistant bot (secret TEAM_TG_TOKEN)
 // It decides nothing and changes no request: the request is the row the agent wrote into crm_inbox (kind 'agent', act 'absreq'), and
 // the CRM of its owner applies it. The caller is checked by his login: only the agent who wrote the row / only the owner of the row.
 // → { told: true | false }. Verify JWT is off (the login is checked here). Chat of the manager: TEAM_REPORT_CHAT, else the first of ALLOWED_USERS.
 import { createClient } from 'npm:@supabase/supabase-js@2.45.4';
-import { inTime, toAgent, toManager, valid } from './text.ts';
+import { inTime, toAgent, toManager, valid, withTime } from './text.ts';
 
 const env = (k: string) => (Deno.env.get(k) ?? '').trim().replace(/^["']|["']$/g, '');
 const db = createClient(env('SUPABASE_URL'), env('SUPABASE_SERVICE_ROLE_KEY'), { auth: { persistSession: false } });
@@ -43,7 +43,7 @@ Deno.serve(async req => {
       if (!['ok', 'no', 'seen'].includes(b.st)) return reply({ error: 'st' }, 400);
       const { data: chat } = await db.from('team_users').select('chat_id').eq('user_id', q.agent_id).maybeSingle();
       const by = /^\d{2}:\d{2}$/.test(String(b.by)) ? String(b.by) : '';
-      return reply({ told: await send(env('TEAM_TG_TOKEN'), chat ? String(chat.chat_id) : '', toAgent(q, b.st, !!b.adv, by)) });
+      return reply({ told: await send(env('TEAM_TG_TOKEN'), chat ? String(chat.chat_id) : '', toAgent(withTime(q, b.time), b.st, !!b.adv, by)) });
     }
     if (b.act !== 'new') return reply({ error: 'act' }, 400);
     // JUMAVOY is the admin's own bot: requests of another supervisor's agents are not sent there

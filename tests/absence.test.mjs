@@ -71,9 +71,36 @@ test('the answer: the assistant bot, and the CRM bot only when it could not', as
   ask(); await DS.decide('u1', 'ok'); assert.equal(sent[0].uid, 'u1'); assert.equal(sent[0].st, 'ok'); assert.equal(told.length, 0);
   viaBot = false; await DS.decide('u1', 'no'); assert.equal(told.length, 1); assert.match(told[0], /Отказано/);
 });
+test('at work by the agreed time: from the first client, not from leaving home', async () => {
+  const day = o => { ext.disc.days[TH].A = { ...x('08:30'), first: '', ...o }; return DS.late(TH, 'A', ext.disc.days[TH].A); };
+  ask({ time: '10:00' }); await DS.decide('u1', 'ok');
+  assert.equal(day({ work: '10:20', first: '10:50' }), 20); assert.equal(day({ work: '09:50' }), 0); assert.equal(day({ work: '10:40', first: '10:05' }), 5);
+  assert.equal(day({ first: '08:10', work: '10:30' }), 30); // a report made before leaving home does not count
+  assert.equal(DS.late(WE, 'A', { ...x('09:00'), work: '09:40' }), 15); // an ordinary day is still counted from leaving home
+  const t0 = localDate(Date.now()); ask({ from: t0, to: t0, time: '10:00' }, 'u2'); await DS.decide('u2', 'ok');
+  assert.equal(DS.begin(t0, 'A', { gps: '08:30', first: '' }).t, ''); // left home, no client yet — not «on time»
+});
+test('the first client in the GPS track', () => {
+  const s = (a, b, lat, o) => ({ a: TH + 'T' + a + ':00+05:00', b: TH + 'T' + b + ':00+05:00', lat, lon: 71, key: '', planned: false, out: [], ...o });
+  const row = stops => ({ day: TH, agent_name: 'A', first_at: TH + 'T08:30:00+05:00', last_at: TH + 'T12:00:00+05:00', stops });
+  const home = s('00:10', '08:30', 40, { key: 'pHome' }), t = r => (DS.work(r) ? DS.hmT(DS.work(r)) : null);
+  assert.equal(t(row([home, s('08:50', '09:50', 40.1), s('10:20', '10:40', 40.2, { key: 'm5' })])), '10:20'); // the private stop has no client
+  assert.equal(t(row([home, s('08:50', '09:50', 40.1)])), null);
+  DS.applyGps([row([home, s('10:20', '10:40', 40.2, { planned: true })])]); assert.deepEqual([ext.disc.days[TH].A.gps, ext.disc.days[TH].A.work], ['08:30', '10:20']);
+});
+test('the manager gives a time to a request for the whole day, changes it and takes it back', async () => {
+  ask({ type: 'other', time: undefined, at: '2026-12-23T04:24:00Z' }); const q = ext.disc.req.u1, d = ext.disc.days[TH].A = { ...x('08:30'), first: '', work: '10:20' };
+  await DS.decide('u1', 'ok'); assert.equal(DS.status(TH, 'A'), 'other'); assert.equal(DS.late(TH, 'A', d), 0);
+  await DS.decide('u1', 'ok', '10:00'); assert.equal(DS.status(TH, 'A'), ''); assert.equal(DS.late(TH, 'A', d), 20); assert.equal(sent.at(-1).time, '10:00'); assert.equal(q.type, 'late');
+  await DS.decide('u1', 'ok', '10:10'); assert.equal(DS.late(TH, 'A', d), 10); const n = sent.length;
+  await DS.decide('u1', 'ok', '10:10'); await DS.decide('u1', 'ok', '08:00'); await DS.decide('u1', 'ok', '19:00'); assert.equal(sent.length, n); // the same or a wrong time
+  await DS.decide('u1', 'ok', ''); assert.deepEqual([q.type, q.time, q.was, DS.status(TH, 'A')], ['other', undefined, undefined, 'other']);
+  await DS.decide('u1', 'ok', '10:00'); await DS.decide('u1', 'no'); assert.equal(DS.status(TH, 'A'), ''); assert.equal(DS.begin(TH, 'A', d).src, 'gps');
+});
 test('Telegram texts', () => {
   const q = { agent: 'A', type: 'late', time: '10:30', from: TH, to: TH, note: 'врач' };
-  assert.match(T.toManager(q, true), /заранее[^]*24\.12: опоздает, выедет в 10:30[^]*врач/); assert.match(T.toManager(q, false), /не заранее[^]*Штраф остаётся/);
+  assert.match(T.toManager(q, true), /заранее[^]*24\.12: придёт позже, выйдет на работу к 10:30[^]*врач/); assert.match(T.toManager(q, false), /не заранее[^]*Штраф остаётся/);
   assert.match(T.toAgent(q, 'ok', true, '21:00'), /ruxsat berdi[^]*10:30/); assert.match(T.toAgent(q, 'seen', false, '21:00'), /jarima qoladi[^]*21:00/);
+  const o = { ...q, type: 'other', time: undefined }; assert.match(T.toAgent(T.withTime(o, '10:00'), 'ok', true, ''), /kechikish[^]*10:00/); assert.equal(T.withTime(o, ''), o); assert.equal(T.withTime(o, '<b>'), o);
   assert.equal(T.valid(q), true); assert.equal(T.valid({ ...q, time: '<b>' }), false); assert.equal(T.valid({ ...q, type: 'constructor' }), false);
 });

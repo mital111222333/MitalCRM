@@ -210,7 +210,7 @@
   const dPlus = (d, n) => new Date(Date.parse(d + 'T12:00:00Z') + n * 864e5).toISOString().slice(0, 10);
   // tomorrow; on Saturday — Monday (Sunday is a day off)
   const nextWork = () => { const d = dPlus(tashToday(), 1); return new Date(d + 'T12:00:00Z').getUTCDay() === 0 ? dPlus(d, 1) : d; };
-  const askNew = () => ({ type: 'leave', from: nextWork(), to: '', time: '', part: '', note: '', other: false });
+  const askNew = () => ({ type: 'leave', from: nextWork(), to: '', time: '', part: '', mode: '', note: '', other: false });
   let ask = askNew(), askMsg = null, askBusy = false;
   const inTime = from => { const n = new Date(Date.now() + 5 * 3600e3).toISOString(), eve = dPlus(from, -1); return n.slice(0, 10) < eve || (n.slice(0, 10) === eve && n.slice(11, 16) <= (S.disc?.askBy || '23:59')); };
   // sent from this phone and not yet seen by the manager's CRM
@@ -218,7 +218,9 @@
   function askDraw(body) {
     const D = S.disc; if (!D) { body.innerHTML = panel('🙋 Отпроситься', '<p class="mut">Данных о дисциплине пока нет.</p>'); return; }
     // «late» is known only to a new CRM and only with a login (the old auto-loader refuses it)
-    const types = (D.types || []).map(x => x.k).filter(k => ASK_T[k] && (k !== 'late' || SB)), A = ask, today = tashToday(), next = nextWork(), one = A.type === 'late' || A.type === 'half';
+    const types = (D.types || []).map(x => x.k).filter(k => ASK_T[k] && (k !== 'late' || SB)), A = ask, today = tashToday(), next = nextWork();
+    // illness, family, another reason: a few hours or the whole day — the agent must say which (28.12.2026: «30 минут» came as a whole day)
+    const pick = types.includes('late') && ['sick', 'family', 'other'].includes(A.type), later = A.type === 'late' || (pick && A.mode === 'late'), one = later || A.type === 'half';
     const early = inTime(A.from), chip = (attr, on, t) => `<button type="button" ${attr} aria-pressed="${on}" class="${on ? 'on' : ''}">${t}</button>`;
     const plus = m => { const [h, mm] = (D.start || '08:45').split(':').map(Number), v = h * 60 + mm + m; return String(Math.floor(v / 60)).padStart(2, '0') + ':' + String(v % 60).padStart(2, '0'); };
     const st = r => (r.st === 'ok' ? [r.adv === false ? '✓ без штрафа' : '✓ отпустили', 'pos'] : r.st === 'no' ? ['отказано', 'neg'] : r.st === 'seen' ? ['штраф остаётся', 'neg'] : ['ждёт ответа', 'mut']);
@@ -227,17 +229,19 @@
         <div role="group" aria-label="Что случилось"><b>Что случилось</b><div class="chips">${types.map(k => chip(`data-at="${k}"`, k === A.type, `<span aria-hidden="true">${ASK_T[k][0]}</span> <span>${ASK_T[k][1]}</span>`)).join('')}</div></div>
         <div role="group" aria-label="Когда"><b>Когда</b><div class="chips">${chip(`data-ad="${next}"`, !A.other && A.from === next, next === dPlus(today, 1) ? 'Завтра' : 'В понедельник')}${chip(`data-ad="${today}"`, !A.other && A.from === today, 'Сегодня')}${chip('data-ad="other"', A.other, one ? 'Другой день' : 'Другие дни')}</div>
           ${A.other ? `<div class="ask-d"><label>${one ? 'День' : 'С'}<input id="akFrom" type="date" value="${A.from}" min="${dPlus(today, -3)}" max="${dPlus(today, 60)}"></label>${one ? '' : `<label>По<input id="akTo" type="date" value="${A.to || A.from}" min="${A.from}" max="${dPlus(A.from, 60)}"></label>`}</div>` : ''}</div>
-        ${A.type === 'late' ? `<div role="group" aria-label="На сколько"><b>На сколько</b><div class="chips">${[[30, '30 минут'], [60, '1 час'], [120, '2 часа'], [180, '3 часа']].map(([m, t]) => chip(`data-am="${plus(m)}"`, A.time === plus(m), t)).join('')}</div><label>Выеду на работу в<input id="akTime" type="time" value="${A.time}"></label></div>` : ''}
+        ${pick ? `<div role="group" aria-label="Выйдете в этот день на работу?"><b>Выйдете в этот день на работу?</b><div class="chips">${chip('data-ak="late"', A.mode === 'late', 'Да, приду позже')}${chip('data-ak="day"', A.mode === 'day', 'Нет, весь день не буду')}</div></div>` : ''}
+        ${later ? `<div role="group" aria-label="На сколько"><b>На сколько</b><div class="chips">${[[30, '30 минут'], [60, '1 час'], [120, '2 часа'], [180, '3 часа']].map(([m, t]) => chip(`data-am="${plus(m)}"`, A.time === plus(m), `<span>${t}</span> → ${plus(m)}`)).join('')}</div><label>Во сколько выйдете на работу (не позже)<input id="akTime" type="time" value="${A.time}"></label><p class="mut" style="margin:8px 0 0">К этому времени нужно быть у первого клиента. Позже — штраф за каждую минуту.</p></div>` : ''}
         ${A.type === 'half' ? `<div role="group" aria-label="Какая половина дня"><b>Какая половина дня</b><div class="chips">${[['до обеда не буду', 'До обеда не буду'], ['после обеда уйду', 'После обеда уйду']].map(([v, t]) => chip(`data-ap="${v}"`, A.part === v, t)).join('')}</div></div>` : ''}
         <label><b>Причина</b><textarea id="akNote" rows="3" maxlength="250" placeholder="Например: везу ребёнка к врачу">${esc(A.note)}</textarea></label>
         <div class="ask-r ${early ? 'ok' : 'warn'}">${early ? '<b>Вы отпрашиваетесь заранее.</b><br><span>Дождитесь ответа руководителя. Пока ответа нет, это обычный рабочий день.</span>'
           : `<b>Это уже не отпрашивание, а предупреждение.</b><br><span>Штраф остаётся, если руководитель его не снимет.</span><br><span>Отпрашиваться нужно накануне${D.askBy ? ' до' : ''}</span>${D.askBy ? ` <b>${esc(D.askBy)}</b>` : ''}`}</div>
         <button class="btn" id="akGo" type="button" ${askBusy ? 'disabled' : ''}>${askBusy ? 'Отправляю…' : early ? 'Отпроситься' : 'Предупредить руководителя'}</button>
         <p id="akMsg" class="${askMsg?.bad ? 'neg' : 'pos'}" role="status">${askMsg ? esc(askMsg.t) : ''}</p></div>`)
-      + panel('Мои заявки', list.length ? `<div class="cards">${list.map(r => { const [t, c] = st(r); return `<div class="ccard"><div class="top"><b><span>${esc(r.type)}</span>${r.time ? ` ${esc(r.time)}` : ''}</b><span class="${c}" style="font-weight:700">${t}</span></div><div class="meta"><span>${r.from === r.to ? dRu(r.from) : dm(r.from) + '–' + dRu(r.to)}</span><span>${esc(r.note)}</span></div></div>`; }).join('')}</div>` : '<p class="mut">Заявок пока нет.</p>');
+      + panel('Мои заявки', list.length ? `<div class="cards">${list.map(r => { const [t, c] = st(r); return `<div class="ccard"><div class="top"><b><span>${esc(r.type)}</span>${r.time ? ` · <span>выйду на работу к</span> ${esc(r.time)}` : ''}</b><span class="${c}" style="font-weight:700">${t}</span></div><div class="meta"><span>${r.from === r.to ? dRu(r.from) : dm(r.from) + '–' + dRu(r.to)}</span><span>${esc(r.note)}</span></div></div>`; }).join('')}</div>` : '<p class="mut">Заявок пока нет.</p>');
     const keep = () => { A.note = $('#akNote').value; if ($('#akTime')) A.time = $('#akTime').value; if ($('#akFrom') && $('#akFrom').value) { A.from = $('#akFrom').value; A.to = $('#akTo')?.value || ''; if (A.to && A.to < A.from) A.to = A.from; } }, re = () => { askMsg = null; draw(); };
     const on = (sel, fn) => body.querySelectorAll(sel).forEach(b => b.onclick = () => { keep(); fn(b.dataset); re(); });
-    on('[data-at]', d => { A.type = d.at; if (d.at === 'late' || d.at === 'half') A.to = ''; });
+    on('[data-at]', d => { A.type = d.at; A.mode = ''; if (d.at === 'late' || d.at === 'half') A.to = ''; });
+    on('[data-ak]', d => { A.mode = d.ak; if (d.ak === 'late') A.to = ''; });
     on('[data-ad]', d => { A.other = d.ad === 'other'; if (!A.other) { A.from = d.ad; A.to = ''; } });
     on('[data-ap]', d => { A.part = d.ap; });
     body.querySelectorAll('[data-am]').forEach(b => b.onclick = () => { keep(); A.time = b.dataset.am; re(); });
@@ -245,15 +249,17 @@
     $('#akNote').oninput = () => { A.note = $('#akNote').value; };
     $('#akGo').onclick = async () => {
       keep(); const bad = t => { askMsg = { t, bad: 1 }; draw(); $('#akMsg').scrollIntoView({ block: 'nearest' }); }, note = A.note.trim();
-      if (A.type === 'late' && !A.time) return bad('Укажите, во сколько выедете');
-      if (A.type === 'late' && A.time <= (D.start || '08:45')) return bad('Это не опоздание: время не позже начала рабочего дня');
+      if (pick && !A.mode) return bad('Выберите: придёте позже или весь день не будете');
+      if (later && !A.time) return bad('Укажите, во сколько выйдете на работу');
+      if (later && D.end && A.time >= D.end) return bad('Время должно быть раньше конца рабочего дня');
+      if (later && A.time <= (D.start || '08:45')) return bad('Это не опоздание: время не позже начала рабочего дня');
       if (A.type === 'half' && !A.part) return bad('Выберите половину дня');
       if (note.length < 3) return bad('Напишите причину');
-      const rec = { act: 'absreq', type: A.type, from: A.from, to: one ? A.from : A.to || A.from, note: A.type === 'half' ? `${A.part}: ${note}` : note, ...(A.type === 'late' ? { time: A.time } : {}) };
+      const kind = later ? 'late' : A.type, rec = { act: 'absreq', type: kind, from: A.from, to: one ? A.from : A.to || A.from, note: A.type === 'half' ? `${A.part}: ${note}` : later && ['sick', 'family'].includes(A.type) ? `${ASK_T[A.type][1]}: ${note}` : note, ...(later ? { time: A.time } : {}) };
       askBusy = true; askMsg = null; draw();
       try {
         const r = await storePost(rec), wasEarly = inTime(A.from);
-        if (r.uid) store.set('mital_me_reqs', [{ id: r.uid, at: r.at, type: ASK_T[A.type][1], time: rec.time || '', from: rec.from, to: rec.to, note: rec.note, st: 'new' }, ...askSent()]);
+        if (r.uid) store.set('mital_me_reqs', [{ id: r.uid, at: r.at, type: ASK_T[kind][1], time: rec.time || '', from: rec.from, to: rec.to, note: rec.note, st: 'new' }, ...askSent()]);
         const told = SB ? await askTell(r.uid) : true; ask = askNew();
         askMsg = { t: !told ? 'Заявка сохранена, но сообщение руководителю в Telegram не ушло. Напишите ему сами.' : wasEarly ? '✓ Отправлено. Ответ придёт в Telegram.' : '✓ Руководитель предупреждён. Ответ придёт в Telegram.', bad: !told };
       } catch (e) { askMsg = { t: e.message || 'Не отправилось — проверьте интернет', bad: 1 }; }
@@ -891,7 +897,7 @@
         (() => { const L = (S.cal || []).filter(x => x.d === t0 && x.st !== 'paid'), s = L.reduce((t, x) => t + x.s, 0); return L.length ? `<li>📅 Сегодня по графику должны заплатить <b>${L.length}</b> клиентов на <b>${$$(s)}</b> — <a href="#" data-go="cal">кто именно</a></li>` : ''; })(),
         cqLeft ? `<li>💰 Очередь сбора: <b>${cqLeft}</b> должников — <a href="#" data-go="collect">открыть и отметить результат</a></li>` : '',
         openT.length ? `<li>✅ Открытых заданий: <b>${openT.length}</b>${openT.some(x => x.overdue) ? ' <b class="neg">есть просроченные</b>' : ''} — <a href="#" data-go="tasks">открыть</a></li>` : '',
-        S.disc && !t?.first && !t?.st && !S.disc.skip && !S.disc.free ? `<li>⏰ ${S.disc.gps ? 'Выехать из дома (по GPS) — до' : 'Первый фотоотчёт в LINKO — до'} <b>${esc(startT)}</b>, иначе штраф ${f0(S.disc.rate)} сум за минуту</li>` : '',
+        S.disc && !t?.first && !t?.st && !S.disc.skip && !S.disc.free ? `<li>⏰ ${startT !== S.disc.start ? 'Вы отпросились: быть у первого клиента — до' : S.disc.gps ? 'Выехать из дома (по GPS) — до' : 'Первый фотоотчёт в LINKO — до'} <b>${esc(startT)}</b>, иначе штраф ${f0(S.disc.rate)} сум за минуту</li>` : '',
       ].filter(Boolean);
       // the next place in the leaderboard: the gap in % of the plan, in dollars of sales
       const prev = me && me.place > 1 ? S.board.find(b => b.place === me.place - 1) : null, gap = prev ? ((prev.sold ?? 0) + (prev.paid ?? 0)) - ((me.sold ?? 0) + (me.paid ?? 0)) : 0;

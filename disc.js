@@ -11,6 +11,9 @@
 //   notes: { 'YYYY-MM-DD': { [agent]: reason } }, free: { [agent]: true }, skip: { [agent]: true },
 //   mlog: { 'YYYY-MM-DD': { [agent]: { st, note, at: ms } } } when each mark was made — cloud.js joins the marks of several devices by it,
 //   req: { [uid]: { agent, type, from, to, time, note, at, adv, st: 'new' | 'ok' | 'no' | 'seen', done } }, askBy: '21:00', publishedAt }.
+//   A request with a time («приду позже», 28.12.2026) is always type 'late', one day; was — the type before the manager gave it a time.
+//   On such a day the agent must be AT WORK by that time: the day starts at his first client (x.work, DS.work), not when he left home —
+//   he may drive off early on the very private business he asked for.
 // Requests (23.12.2026, the owner's rule): an agent asks for leave the day BEFORE, until askBy — that is a request (adv). Sent later or
 // on the day itself it is only a notice: the fine / невыход stays unless the manager takes it off. No answer is not a permission.
 // type «late» (опоздаю, выеду в time) is not a status of the day: an approved one moves the start of that day (DS.startFor), and only
@@ -38,7 +41,7 @@ const DS = {
   // what an agent may ask for from the cabinet (autolinko.gs doPost «absreq» accepts the same keys)
   REQ: ['leave', 'half', 'late', 'sick', 'family', 'trip', 'other'],
   reqType: k => ({ late: 'Опоздание', leave: 'Отсутствие на день', half: 'Полдня' }[k] || DS.ST[k]?.t || k),
-  reqName: q => (q.type === 'late' ? `Опоздание, выедет в ${q.time}` : DS.reqType(q.type)),
+  reqName: q => (q.type === 'late' ? `Придёт позже, выйдет на работу к ${q.time}` : DS.reqType(q.type)),
   // asked in time: the day before (Tashkent), not later than askBy
   inTime(at, from, by = DS.cfg().askBy) {
     const t = new Date(Date.parse(at) + 5 * 3600e3).toISOString(), eve = new Date(Date.parse(from + 'T12:00:00Z') - 864e5).toISOString().slice(0, 10);
@@ -67,7 +70,12 @@ const DS = {
   begin(day, agent, x = DS.cfg().days[day]?.[agent]) {
     if (!x) return { t: '', src: 'linko', warn: false };
     if (!DS.byGps(day)) return { t: x.first || '', src: 'linko', warn: false };
-    if (x.gps && x.gps !== '-') return { t: x.gps, src: 'gps', warn: false };
+    if (x.gps && x.gps !== '-') {
+      if (DS.agreed(day, agent) === null) return { t: x.gps, src: 'gps', warn: false };
+      // agreed to come later: the first client by GPS or the first report, whichever is earlier; a report made before leaving home does not count
+      const t = [x.work, x.first].filter(v => v && v >= x.gps).sort()[0];
+      return t ? { t, src: 'work', warn: false } : { t: day === UI.localDate(Date.now()) ? '' : x.gps, src: 'work', warn: false };
+    }
     if (x.gps === '-' && day === UI.localDate(Date.now())) return { t: '', src: 'gps', warn: false }; // the car is still at home: a LINKO mark does not count
     return { t: x.first || '', src: 'linko', warn: !!x.first };
   },
@@ -75,14 +83,24 @@ const DS = {
   hmT: ms => new Date(ms + 5 * 3600e3).toISOString().slice(11, 16), // Tashkent time, whatever the device's clock zone is
   dist(a, b) { const r = Math.PI / 180, x = Math.sin((b.lat - a.lat) * r / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin((b.lon - a.lon) * r / 2) ** 2; return 12742000 * Math.asin(Math.sqrt(x)); },
   HOME_M: 300, BACK_MS: 45 * 60000,
+  // the place of the night: the stop that lasted longest between 00:00 and 07:00
+  homeStop(row, stops) {
+    const at = h => Date.parse(`${row.day}T${h}:00+05:00`), night = s => Math.min(s.B, at('07:00')) - Math.max(s.A, at('00:00'));
+    return stops.filter(s => night(s) > 0).sort((p, q) => night(q) - night(p))[0];
+  },
+  stopsOf: row => (row.stops || []).map(s => ({ ...s, A: Date.parse(s.a), B: Date.parse(s.b) })).filter(s => s.B >= s.A).sort((p, q) => p.A - q.A),
+  // the arrival at the first client after leaving home: a stop of the route, with a LINKO result, or at a known place (LINKO client m…, GPS geofence p…). → ms | null
+  work(row) {
+    const out = DS.leave(row); if (!out) return null;
+    const stops = DS.stopsOf(row), home = DS.homeStop(row, stops);
+    return stops.find(s => s.A >= out && (s.planned || s.out?.length || s.key) && !(home && DS.dist(s, home) <= DS.HOME_M))?.A ?? null;
+  },
   // when the agent really left home: the end of his last morning stop at home (the place of the night). Warming up or moving the car near
   // the house (within 300 m) is not leaving; a short trip (up to 45 min, no client) with a return home before noon is not leaving either.
   // row — a field_days row (stops of the GPS track). → ms | null (the car has not left)
   leave(row) {
     const at = h => Date.parse(`${row.day}T${h}:00+05:00`), ms = v => (v ? Date.parse(v) : NaN), last = ms(row.last_at);
-    const stops = (row.stops || []).map(s => ({ ...s, A: Date.parse(s.a), B: Date.parse(s.b) })).filter(s => s.B >= s.A).sort((p, q) => p.A - q.A);
-    const night = s => Math.min(s.B, at('07:00')) - Math.max(s.A, at('00:00'));
-    const home = stops.filter(s => night(s) > 0).sort((p, q) => night(q) - night(p))[0];
+    const stops = DS.stopsOf(row), home = DS.homeStop(row, stops);
     if (!home) { const f = ms(row.first_at); return f >= at('05:00') ? f : null; } // the tracker was silent at night
     let out = home.B, client = false;
     for (const s of stops) {
@@ -100,6 +118,7 @@ const DS = {
       const agent = r.agent_name && LX.agentName(r.agent_name), x = agent && c.days[r.day]?.[agent]; if (!x) continue;
       const t = DS.leave(r), v = t ? DS.hmT(t) : '-';
       if (x.gps !== v) { x.gps = v; changed = true; }
+      const w = DS.work(r), wv = w ? DS.hmT(w) : ''; if ((x.work || '') !== wv) { x.work = wv; changed = true; }
     }
     return changed;
   },
@@ -120,10 +139,11 @@ const DS = {
     c.told ||= {}; for (const d of Object.keys(c.told)) if (d !== t0) delete c.told[d];
     for (const r of rows.filter(v => v.day === t0)) {
       const a = LX.agentName(r.agent_name), x = c.days[t0]?.[a], t = DS.leave(r); if (!x || !t || Date.now() - t < DS.BACK_MS || c.told[t0]?.[a] || DS.away(DS.eff(t0, a, x).st)) continue;
-      const m = DS.late(t0, a, x); if (!m) continue;
+      const b = DS.begin(t0, a, x), m = DS.late(t0, a, x); if (!m) continue;
+      if (b.src === 'work' && Date.now() - Date.parse(`${t0}T${b.t}:00+05:00`) < DS.BACK_MS) continue; // a later GPS update may show an earlier client
       (c.told[t0] ||= {})[a] = 1; CRMLocal.autoTouch();
       const fine = m * (Number(c.fine) || 0), ag = DS.agreed(t0, a);
-      await DS.tell(a, `⏰ ${a}, по GPS вы выехали в ${x.gps}, ${ag !== null ? `договорились на ${DS.t(ag)}` : `начало рабочего дня — ${c.start}`}.\nОпоздание ${m} мин${fine ? `, штраф ${UI.fmt0(fine)} сум` : ''}.\nЕсли была причина — напишите её в кабинете: «Отпроситься». Штраф снимает только руководитель.`);
+      await DS.tell(a, `⏰ ${a}, ${b.src === 'work' ? `вы начали работу в ${b.t}, а договорились на ${DS.t(ag)}` : `по GPS вы выехали в ${x.gps}, начало рабочего дня — ${c.start}`}.\nОпоздание ${m} мин${fine ? `, штраф ${UI.fmt0(fine)} сум` : ''}.\nЕсли была причина — напишите её в кабинете: «Отпроситься». Штраф снимает только руководитель.`);
     }
   },
   nowMin: () => { const n = new Date(); return n.getHours() * 60 + n.getMinutes(); },
@@ -234,7 +254,7 @@ const DS = {
     const b = DS.begin(day, agent, x), late = DS.late(day, agent, x), early = x ? DS.earlyMin(day, agent, x) : 0;
     let code = '', tone = 'mut'; const tip = [];
     if (e.st && e.st !== 'free') { code = DS.ST[e.st].s + (e.auto ? '*' : ''); tone = e.st === 'absent' || e.st === 'halfbad' ? 'neg' : 'st'; tip.push((e.sun ? 'Воскресенье — выходной' : DS.ST[e.st].t) + (e.auto ? ` (авто: нет отчёта до ${c.autoAbs})` : '')); if (x?.first) tip.push('первый отчёт ' + x.first + (e.sun ? ', день засчитан в явку' : '')); }
-    else if (b.t) { code = late ? 'О' + late : early ? 'Я↓' : 'Я'; tone = late ? 'neg' : early ? 'warn' : 'pos'; tip.push((b.src === 'gps' ? 'выехал по GPS в ' : 'первый отчёт ') + b.t + (late ? `, опоздание ${late} мин` : '') + (b.warn ? ' (GPS за день нет)' : '')); if (b.src === 'gps') tip.push(x.first ? 'первый отчёт ' + x.first : 'отчёта в LINKO нет'); if (x.last) tip.push('последний ' + x.last + (early ? `, раньше на ${early} мин` : '')); if (e.st === 'free') tip.push('свободный график'); }
+    else if (b.t) { code = late ? 'О' + late : early ? 'Я↓' : 'Я'; tone = late ? 'neg' : early ? 'warn' : 'pos'; tip.push((b.src === 'gps' ? 'выехал по GPS в ' : b.src === 'work' ? 'начал работу в ' : 'первый отчёт ') + b.t + (late ? `, опоздание ${late} мин` : '') + (b.warn ? ' (GPS за день нет)' : '')); if (b.src === 'gps') tip.push(x.first ? 'первый отчёт ' + x.first : 'отчёта в LINKO нет'); if (x.last) tip.push('последний ' + x.last + (early ? `, раньше на ${early} мин` : '')); if (e.st === 'free') tip.push('свободный график'); }
     else if (x?.plan && day <= t0) { code = day < t0 ? 'нет' : '…'; tone = day < t0 ? 'neg' : 'mut'; tip.push('визиты в плане, отчёта нет'); }
     else code = day > t0 ? '' : '·';
     if (x?.plan) tip.push(`визитов ${x.done || 0}/${x.plan}`);
@@ -292,10 +312,20 @@ const DS = {
   // ---------- requests from the agents' cabinets ----------
   // what the manager decided, in words
   reqSt: q => (q.st === 'new' ? 'Ждёт ответа' : q.st === 'ok' ? (DS.adv(q) ? 'Отпустили' : 'Без штрафа') : q.st === 'seen' ? 'Штраф остаётся' : 'Отказано'),
+  // why the time cannot be the agreed start ('' — it can)
+  badTime(t) { const c = DS.cfg(), m = /^([01]\d|2[0-3]):[0-5]\d$/.test(t) ? DS.mins(t) : null, end = DS.mins(c.end); return m === null ? 'Укажите, к какому времени агент выйдет на работу' : m <= DS.mins(c.start || '09:00') ? `Время должно быть позже начала рабочего дня (${c.start})` : end && m >= end ? `Время должно быть раньше конца рабочего дня (${c.end})` : ''; },
   // st: ok — let go / no fine, no — refused, seen — a notice taken into account, the fine stays. A decision can be changed later.
-  async decide(id, st) {
-    const c = DS.cfg(), q = c.req[id], was = q?.st; if (!q || was === st || !['ok', 'no', 'seen'].includes(st)) return;
+  // time (only with ok, one day): 'HH:MM' — at work by this time, fined after it; '' — the whole day as asked; undefined — as it is.
+  async decide(id, st, time) {
+    const c = DS.cfg(), q = c.req[id]; if (!q || !['ok', 'no', 'seen'].includes(st)) return;
+    const nt = st === 'ok' && time !== undefined ? time : q.time || '', type = nt ? 'late' : q.type === 'late' ? q.was : q.type;
+    if (!type || (nt !== (q.time || '') && nt && (DS.badTime(nt) || q.from !== q.to)) || (q.st === st && nt === (q.time || ''))) return;
     q.adv = DS.adv(q); q.st = st; q.done = new Date().toISOString();
+    if (type !== q.type) {
+      if (type === 'late') { if (c.abs[q.from]?.[q.agent] === q.type) DS.setStatus(q.agent, q.from, q.from, ''); q.was = q.type; } else delete q.was; // the whole day was allowed before
+      q.type = type;
+    }
+    if (nt) q.time = nt; else delete q.time;
     if (q.type !== 'late' && st === 'ok') DS.setStatus(q.agent, q.from, q.to, q.type, q.note ? q.note + ' (заявка)' : 'по заявке');
     else if (q.type !== 'late') { // taken back: only the mark of this request; an empty day is stamped too, so «ok» pressed earlier on another device loses
       for (let t = Date.parse(q.from + 'T12:00:00'), end = Date.parse(q.to + 'T12:00:00'); t <= end; t += 864e5) { const d = UI.localDate(t); if ([undefined, q.type].includes(c.abs[d]?.[q.agent])) DS.setStatus(q.agent, d, d, ''); }
@@ -309,9 +339,9 @@ const DS = {
   // the answer in Telegram: through the team's assistant bot (edge function absence-notify), else through the CRM bot
   async answer(id, q) {
     const c = DS.cfg(); if (c.notify === false) return false;
-    try { const { data } = await AUTH.sb.functions.invoke('absence-notify', { body: { act: 'answer', uid: id, st: q.st, adv: q.adv, by: c.askBy } }); if (data?.told) return true; } catch (e) { console.warn('absence-notify', e); }
+    try { const { data } = await AUTH.sb.functions.invoke('absence-notify', { body: { act: 'answer', uid: id, st: q.st, adv: q.adv, by: c.askBy, time: q.time || '' } }); if (data?.told) return true; } catch (e) { console.warn('absence-notify', e); }
     const head = q.st === 'ok' ? (q.adv ? '✅ Вас отпустили' : '✅ Причина принята, штрафа не будет') : q.st === 'no' ? '❌ Отказано, нужно выйти на работу вовремя' : '👁 Руководитель предупреждён, но штраф остаётся';
-    return DS.tell(q.agent, `${head}: ${DS.reqName(q)}, ${DS.period(q.from, q.to)}\nПричина: ${q.note}${q.st === 'ok' && q.type === 'late' ? `\nВыехать нужно до ${q.time}: позже — штраф за каждую минуту.` : ''}${q.st === 'seen' ? `\nОтпрашиваться нужно накануне${c.askBy ? ' до ' + c.askBy : ''}.` : ''}`);
+    return DS.tell(q.agent, `${head}: ${DS.reqName(q)}, ${DS.period(q.from, q.to)}\nПричина: ${q.note}${q.st === 'ok' && q.type === 'late' ? `\nБудьте у первого клиента до ${q.time}: позже — штраф за каждую минуту.` : ''}${q.st === 'seen' ? `\nОтпрашиваться нужно накануне${c.askBy ? ' до ' + c.askBy : ''}.` : ''}`);
   },
 };
 // a request saved by the auto-loader (doPost «absreq»), pulled by atask.js from inbox/
@@ -339,7 +369,8 @@ INBOX_HANDLERS.absreq = m => {
 
 (() => {
   const css = document.createElement('style');
-  css.textContent = `.ds-warn{color:var(--c4,#c77d0a)}.ds-sub{display:block;font-size:12px;color:var(--muted);font-weight:400}.ds-sub.ds-warn{color:var(--c4,#c77d0a)}
+  css.textContent = `.ds-time{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-weight:600}.ds-time input{width:auto;min-width:110px}.ds-timeh{margin:4px 0 8px}
+.ds-warn{color:var(--c4,#c77d0a)}.ds-sub{display:block;font-size:12px;color:var(--muted);font-weight:400}.ds-sub.ds-warn{color:var(--c4,#c77d0a)}
 .ds-big{font-weight:700;font-size:16px}
 .ds-sheet{border-collapse:separate;border-spacing:3px;width:max-content;min-width:100%}
 .ds-sheet th,.ds-sheet td{border:0;padding:0;text-align:center;background:none}
@@ -387,16 +418,20 @@ DS.draw = () => {
     if (b) DS.dayBox(b.dataset.dscell, b.dataset.day);
     else if (ed) { DS._edit = ed.dataset.dsedit; DS.draw(); }
     else if (rq) {
-      const q = DS.cfg().req[rq.dataset.dsreq]; rq.closest('td').querySelectorAll('button').forEach(x => { x.disabled = true; }); DS._edit = '';
-      const told = await DS.decide(rq.dataset.dsreq, rq.dataset.st);
+      const q = DS.cfg().req[rq.dataset.dsreq], td = rq.closest('td'), time = $('[data-dstime]', td)?.value;
+      if (rq.dataset.st === 'ok' && (time || (q.type === 'late' && !q.was))) { const err = DS.badTime(time || ''); if (err) return toast(err); }
+      if (rq.dataset.st === q.st && (q.st !== 'ok' || time === undefined || time === (q.time || ''))) { DS._edit = ''; return DS.draw(); } // nothing changed — no second message
+      td.querySelectorAll('button').forEach(x => { x.disabled = true; }); DS._edit = '';
+      const told = await DS.decide(rq.dataset.dsreq, rq.dataset.st, time);
       toast(`${q.agent}: ${DS.reqSt(q).toLowerCase()}` + (told ? ', агенту отправлено сообщение' : ' — сообщение в Telegram не ушло, ответ виден в кабинете агента')); DS.draw();
     }
   });
 };
 // the agents' requests: a table with the buttons of the decision
 DS.reqPanel = (reqs, title, sub) => {
+  const time = q => (q.from !== q.to ? '' : `<label class="ds-time">Выйдет на работу к <input type="time" data-dstime value="${esc(q.time || '')}"></label><span class="ds-sub ds-timeh">${q.type === 'late' && !q.was ? 'После этого времени идёт штраф за каждую минуту.' : `После этого времени идёт штраф. Пусто — ${(q.was || q.type) === 'half' ? 'полдня' : 'весь день'} без штрафа.`}</span>`);
   const at = v => { const t = new Date(Date.parse(v) + 5 * 3600e3).toISOString(); return `${t.slice(8, 10)}.${t.slice(5, 7)} в ${t.slice(11, 16)}`; }, b = (q, st, t, gray) => `<button class="btn ${gray ? 'gray ' : ''}sm" type="button" data-dsreq="${esc(q.id)}" data-st="${st}">${t}</button>`;
-  const act = q => (q.st === 'new' || DS._edit === q.id ? (DS.adv(q) ? b(q, 'ok', 'Отпустить') + ' ' + b(q, 'no', 'Отказать', 1) : b(q, 'ok', 'Без штрафа') + ' ' + b(q, 'seen', 'Штраф остаётся', 1))
+  const act = q => (q.st === 'new' || DS._edit === q.id ? time(q) + (DS.adv(q) ? b(q, 'ok', 'Отпустить') + ' ' + b(q, 'no', 'Отказать', 1) : b(q, 'ok', 'Без штрафа') + ' ' + b(q, 'seen', 'Штраф остаётся', 1))
     : `<b class="${q.st === 'ok' ? 'pos' : 'neg'}">${DS.reqSt(q)}</b> <button class="btn gray sm" type="button" data-dsedit="${esc(q.id)}">Изменить</button>`);
   return UI.panel(title, LX.table(['Агент', 'Что', 'Когда', 'Причина', 'Отправлено', 'Решение'], reqs.map(q => `<tr><td>${LX.ag(q.agent)}</td><td><b>${esc(DS.reqName(q))}</b></td><td>${DS.period(q.from, q.to)}</td><td>${esc(q.note || '—')}</td>
     <td>${at(q.at)}<span class="ds-sub ${DS.adv(q) ? '' : 'ds-warn'}">${DS.adv(q) ? 'заранее' : 'не заранее'}</span></td><td>${act(q)}</td></tr>`)), { sub });
@@ -419,7 +454,7 @@ DS.dayBox = (agent, day) => {
     <dt>Последний отчёт</dt><dd>${esc(x?.last || 'нет')}${early ? `<span class="ds-sub ds-warn">раньше конца дня на ${early} мин</span>` : ''}</dd>
     <dt>Визиты</dt><dd>${x?.plan ? `${x.done || 0} из ${x.plan}` : '—'}</dd>
     ${DS.reqsOf(day, agent).map(q => `<dt>${DS.adv(q) ? 'Отпрашивался заранее' : 'Предупредил не заранее'}</dt><dd>${esc(DS.reqName(q))}<span class="ds-sub">${esc(q.note)} · ${DS.reqSt(q).toLowerCase()}</span></dd>`).join('')}
-    <dt>Опоздание</dt><dd class="${late ? 'neg' : ''}">${e.st === 'absent' ? 'невыход' + (e.auto ? ` (нет отчёта до ${esc(c.autoAbs)})` : '') : late ? `${late} мин · штраф ${DS.sum(late * c.fine)}` : b.t ? 'нет' : '—'}${b.t ? `<span class="ds-sub">считается по ${b.src === 'gps' ? 'GPS' : 'LINKO'}${b.warn ? ': выезда по GPS за этот день нет' : ''}</span>` : ''}</dd></dl>
+    <dt>Опоздание</dt><dd class="${late ? 'neg' : ''}">${e.st === 'absent' ? 'невыход' + (e.auto ? ` (нет отчёта до ${esc(c.autoAbs)})` : '') : late ? `${late} мин · штраф ${DS.sum(late * c.fine)}` : b.t ? 'нет' : '—'}${b.t ? `<span class="ds-sub">считается по ${b.src === 'gps' ? 'GPS' : b.src === 'work' ? `приезду к первому клиенту (${b.t}), договорились до ${DS.t(DS.agreed(day, agent))}` : 'LINKO'}${b.warn ? ': выезда по GPS за этот день нет' : ''}</span>` : ''}</dd></dl>
     <div class="ds-form"><label>Статус дня<select id="dbSt">${DS.stOptions(st, c.free[agent], DS.sunday(day))}</select></label><label>Причина<input id="dbNote" maxlength="300" value="${esc(c.notes[day]?.[agent] || '')}" placeholder="Необязательно"></label></div>
     <p class="mut">Любой статус снимает штраф за этот день.${DS.sunday(day) ? ' В воскресенье штрафа нет и так; если агент работал, день остаётся в явке. «Выходной» вручную — день в явку не идёт.' : ''} Агенту придёт сообщение в Telegram.</p>
     <div class="actions"><button class="btn" id="dbSave" type="button">Сохранить</button> <button class="btn gray" id="dbNo" type="button">Закрыть</button></div>`);
@@ -443,7 +478,7 @@ DS.VIEW = {
     const late = rows.filter(r => r.late), wait = rows.filter(r => r.wait), away = rows.filter(r => (DS.away(r.e.st) && !r.e.sun) || DS.half(r.e.st)), fine = late.reduce((s, r) => s + r.late * m.rate, 0);
     const fineAll = counted.reduce((s, r) => s + r.fine, 0), nLate = counted.reduce((s, r) => s + r.late, 0), nMin = counted.reduce((s, r) => s + r.lateMin, 0);
     const result = r => r.skip ? '<span class="mut">без учёта</span>' : r.e.st === 'absent' ? `<b class="neg">Невыход</b>${r.e.auto ? `<span class="ds-sub">нет отчёта до ${esc(c.autoAbs)}</span>` : ''}` : r.e.st ? `<b>${esc(DS.stName(r.e.st))}</b>`
-      : r.late ? `<b class="neg">Опоздал на ${f(r.late)} мин</b>` : r.wait ? `<b class="neg">${gps && r.b.src === 'gps' ? 'Ещё не выехал' : 'Ещё нет отчёта'}</b><span class="ds-sub">уже ${f(r.wait)} мин</span>` : r.b.t ? '<b class="pos">Вовремя</b>' : `<span class="mut">${r.x.plan ? 'Ещё рано' : 'Нет плана на сегодня'}</span>`;
+      : r.late ? `<b class="neg">Опоздал на ${f(r.late)} мин</b>` : r.wait ? `<b class="neg">${gps && r.b.src === 'gps' ? 'Ещё не выехал' : r.b.src === 'work' ? 'Ещё не у клиента' : 'Ещё нет отчёта'}</b><span class="ds-sub">уже ${f(r.wait)} мин</span>` : r.b.t ? '<b class="pos">Вовремя</b>' : `<span class="mut">${r.x.plan ? 'Ещё рано' : 'Нет плана на сегодня'}</span>`;
     const fresh = DS.reqList().filter(q => q.st === 'new');
     body.innerHTML = `${fresh.length ? DS.reqPanel(fresh, 'Новые заявки агентов', 'Без вашего ответа заявка разрешением не считается: день идёт как обычный рабочий.') : ''}${DS.gpsErr ? `<p class="neg">GPS не загрузился: ${esc(DS.gpsErr)}. Время выезда может быть старым.</p>` : ''}<div class="kpis">
       ${UI.tile('Штраф сегодня', DS.sum(fine), { sub: late.length ? `${f(late.length)} ${UI.plural(late.length, 'опоздал', 'опоздали', 'опоздали')}` : 'опозданий нет', tone: fine ? 'bad' : 'good' })}
@@ -451,11 +486,11 @@ DS.VIEW = {
       ${UI.tile('Нет на работе', f(away.length), { sub: away.length ? away.map(r => `${esc(r.a.split(' ')[0])} — ${esc(DS.stName(r.e.st).toLowerCase())}`).join(', ') : '' + (DS.sunday(t0) ? 'воскресенье — выходной' : 'все в строю'), tone: away.length ? 'warn' : 'good' })}
       ${UI.tile('Штрафы за период', DS.sum(fineAll), { sub: `${f(nLate)} ${UI.plural(nLate, 'опоздание', 'опоздания', 'опозданий')} · ${f(nMin)} мин`, tone: fineAll ? 'warn' : 'good' })}</div>
       ${UI.panel(`Сегодня, ${UI.dateRu(t0)}`, rows.length ? LX.table(['Агент', 'Выехал по GPS', 'Первый отчёт LINKO', 'Итог', '#Штраф', '#Визиты', 'Статус дня'], rows.map(r => `<tr><td>${LX.ag(r.a)}</td>
-        <td>${r.x.gps === '-' ? '<span class="mut">не выезжал</span>' : r.x.gps ? `<span class="${gps ? 'ds-big' : ''} ${gps && r.late ? 'neg' : ''}">${r.x.gps}</span>` : '<span class="mut">нет GPS</span>'}</td>
+        <td>${r.x.gps === '-' ? '<span class="mut">не выезжал</span>' : r.x.gps ? `<span class="${gps ? 'ds-big' : ''} ${gps && r.late && r.b.src === 'gps' ? 'neg' : ''}">${r.x.gps}</span>` : '<span class="mut">нет GPS</span>'}</td>
         <td>${esc(r.x.first || '—')}${r.ahead > 0 ? `<span class="ds-sub ds-warn">за ${r.ahead} мин до выезда</span>` : ''}${r.b.warn ? '<span class="ds-sub ds-warn">считаем по LINKO</span>' : ''}</td>
-        <td>${result(r)}${r.ag !== null ? `<span class="ds-sub">отпустили до ${DS.t(r.ag)}</span>` : ''}${c.notes[t0]?.[r.a] ? `<span class="ds-sub">${esc(c.notes[t0][r.a])}</span>` : ''}</td><td class="n ${r.late ? 'neg' : ''}">${r.late ? `<b>${DS.sum(r.late * m.rate)}</b>` : '—'}</td><td class="n">${r.x.plan ? `${f(r.x.done || 0)}/${f(r.x.plan)}` : '—'}</td>
+        <td>${result(r)}${r.ag !== null ? `<span class="ds-sub">отпустили до ${DS.t(r.ag)}${r.b.src === 'work' && r.b.t ? `, начал работу в ${r.b.t}` : ''}</span>` : ''}${c.notes[t0]?.[r.a] ? `<span class="ds-sub">${esc(c.notes[t0][r.a])}</span>` : ''}</td><td class="n ${r.late ? 'neg' : ''}">${r.late ? `<b>${DS.sum(r.late * m.rate)}</b>` : '—'}</td><td class="n">${r.x.plan ? `${f(r.x.done || 0)}/${f(r.x.plan)}` : '—'}</td>
         <td><button class="btn gray sm" type="button" data-dscell="${esc(r.a)}" data-day="${t0}">${c.abs[t0]?.[r.a] ? esc(DS.stName(c.abs[t0][r.a])) : 'Отметить'}</button></td></tr>`)) : '<p class="mut">Нет данных за сегодня.</p>',
-        { sub: gps || !c.gpsFrom ? (gps ? 'Выезд — когда машина окончательно уехала от дома дальше 300 м. Прогрев у дома и короткая поездка с возвратом (до 45 мин) не считаются. GPS обновляется каждые 15 минут.' : 'Считаем по первому отчёту LINKO.') : `Пока считаем по первому отчёту LINKO, выезд по GPS показан для сравнения. С ${UI.dateRu(c.gpsFrom)} штраф считается по GPS.` })}`;
+        { sub: gps || !c.gpsFrom ? (gps ? 'Выезд — когда машина окончательно уехала от дома дальше 300 м. Прогрев у дома и короткая поездка с возвратом (до 45 мин) не считаются. Если вы отпустили агента до какого-то времени, считаем от приезда к первому клиенту. GPS обновляется каждые 15 минут.' : 'Считаем по первому отчёту LINKO.') : `Пока считаем по первому отчёту LINKO, выезд по GPS показан для сравнения. С ${UI.dateRu(c.gpsFrom)} штраф считается по GPS.` })}`;
   },
 
   sheet(body, m) {
