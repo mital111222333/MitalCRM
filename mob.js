@@ -1,12 +1,13 @@
 // Phone layer (2026-12-21). Only the phone (≤ 900 px) changes; the computer keeps its sidebar.
-//   • bottom bar: 4 sections the person chooses («Настроить панель»), default Пульс · Отчёт · Клиенты · Долги, + «Меню»;
+//   • bottom bar: 4 places the person fills himself with any screen, tabs of a section included («Меню → Панель», or hold the bar),
+//     default Пульс · Заказы по дням · Лидерборд · Долги (his choice of 29.12), + «Меню»;
 //   • «Меню» opens a sheet: search, recent screens, quick actions (обновить, чаты, синхронизация, тема, профиль, выйти),
 //     the branch, every section as a tile, and the panel / menu-order settings — instead of a long drawer;
 //   • the top bar keeps only the page title, search, the LINKO freshness button and the account button (the rest is in the sheet);
 //   • the bar and the ИИ button step aside while typing (keyboard) and while scrolling down; hub tabs stay under the top bar.
 // Loaded before app.js: app.js asks MOB for the bottom tabs and opens MOB.sheet() from «Меню».
 (() => {
-  const KEY = 'crm_tabbar_v1', N = 4;
+  const KEY = 'crm_tabbar_v2', N = 4; // v2 (29.12): the new default set replaces what was saved before
   const PHONE = () => matchMedia('(max-width: 900px)').matches;
   const ex = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const clean = t => String(t).replace(/^[^\p{L}]+/u, '');
@@ -37,23 +38,30 @@
   };
   // the computer's left menu gets these too (nova.js draws its icons from the same object)
   if (window.NV_IC) for (const k of ['daily', 'kb', 'agentday', 'agentchat', 'cbot', 'rivals', 'country']) if (!NV_IC[k]) NV_IC[k] = OWN[k];
-  const icon = r => (window.NV_IC && NV_IC[r]) || OWN[r] || 'M12 12h.01';
+  // a tab of a section without an icon of its own takes the icon of the section
+  const headOf = r => { const h = (window.HUBS || []).find(x => x.some(([k]) => k === r)); return h ? h.map(([k]) => k).find(k => (window.NV_IC && NV_IC[k]) || OWN[k]) : ''; };
+  const icon = r => (window.NV_IC && NV_IC[r]) || OWN[r] || (window.NV_IC && NV_IC[headOf(r)]) || OWN[headOf(r)] || 'M12 12h.01';
   const svg = (r, cls = 'mb-ic') => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true"><path d="${icon(r)}"/></svg>`;
 
   // short names that fit under an icon of the bottom bar
-  const SHORT = { field: 'Пульс', daily: 'Отчёт', kb: 'Клиенты', collect: 'Долги', lxday: 'Заказы', leaders: 'Лидеры', agentday: 'Отчёты', agentchat: 'Переписка', aclients: 'План', abc: 'Рост', ranalytics: 'Аналитика', contracts: 'Договоры', signals: 'Сигналы', atk: 'Задания', pay: 'Зарплата', whstock: 'Склад', cloud: 'Настройки', country: 'Страна', rivals: 'Конкуренты' };
+  const SHORT = { field: 'Пульс', daily: 'Отчёт', kb: 'Клиенты', collect: 'Долги', lxday: 'Заказы', leaders: 'Лидеры', agentday: 'Отчёты', agentchat: 'Переписка', aclients: 'План', abc: 'Рост', ranalytics: 'Аналитика', contracts: 'Договоры', signals: 'Сигналы', atk: 'Задания', pay: 'Зарплата', whstock: 'Склад', cloud: 'Настройки', country: 'Страна', rivals: 'Конкуренты', growth: 'Рост', gps: 'Карта', disc: 'Дисциплина', visits: 'Визиты', dayplan: 'План дня', lbal: 'Баланс', debt: 'Должники', lxage: 'Просрочка', rdebt: 'План сбора', pcal: 'Календарь', debtprev: 'Прошлый', specs: 'Спец', invo: 'Накладные', inst: 'Рассрочка', credit: 'Стоп', agents: 'Сводка', agent: 'Агент', atasks: 'Клиентам', whlow: 'Мало', whmove: 'Движение', wcount: 'Сверка', whorder: 'Заявка', wh: 'Обзор', lxbrand: 'Бренды', lxcross: 'Предложить', cbot: 'Бот', ai: 'ИИ', chat: 'Чаты', users: 'Люди' };
 
   const menu = () => (typeof MENU !== 'undefined' && Object.keys(MENU).length ? MENU : (window.EXT_MENU || {}));
   const ok = r => (typeof canOpen !== 'function' || canOpen(r)) && !(window.MENU_HIDDEN && MENU_HIDDEN(r));
   const lines = () => Object.entries(menu()).flatMap(([top, g]) => Object.values(g).flat().map(([t, r]) => ({ top: clean(top), t: clean(t), r }))).filter(x => ok(x.r));
-  const title = r => { const l = lines().find(x => x.r === r); return SHORT[r] || (l ? l.t.split(' ')[0] : r); };
+  // every screen that can stand in the bottom bar: the menu lines and the tabs of their sections
+  const screens = () => { const L = lines(), seen = new Set(L.map(x => x.r)), out = [];
+    for (const x of L) { out.push(x); const h = (window.HUBS || []).find(k => k.some(([r]) => r === x.r));
+      for (const [r, t] of h || []) if (!seen.has(r) && ok(r)) { seen.add(r); out.push({ top: x.t, t: clean(t), r, sub: true }); } }
+    return out; };
+  const title = r => { const l = screens().find(x => x.r === r); return SHORT[r] || (l ? l.t.split(' ')[0] : r); };
 
   const saved = () => { try { const v = JSON.parse(localStorage.getItem(KEY) || 'null'); return Array.isArray(v) ? v : null; } catch { return null; } };
   const save = v => { try { localStorage.setItem(KEY, JSON.stringify(v)); } catch { /* storage blocked */ } };
-  const defaults = () => (typeof me !== 'undefined' && me?.crmRole === 'rop' ? ['country', 'field', 'kb', 'collect'] : ['field', 'daily', 'kb', 'collect']);
+  const defaults = () => (typeof me !== 'undefined' && me?.crmRole === 'rop' ? ['country', 'field', 'lxday', 'leaders'] : ['field', 'lxday', 'leaders', 'collect']);
   // the chosen four, without screens this person may not open, topped up from the defaults and then the menu order
   function tabs() {
-    const all = lines().map(x => x.r), out = [];
+    const all = screens().map(x => x.r), out = [];
     for (const r of [...(saved() || []), ...defaults(), ...all]) if (all.includes(r) && !out.includes(r) && out.length < N) out.push(r);
     return out.map(r => [r, title(r)]);
   }
@@ -88,6 +96,7 @@
       <button type="button" class="mb-find" data-a="search">${svg('i-search')}<span>Экран, клиент или агент…</span></button>
       <div class="mb-acts">
         ${act('refresh', 'i-refresh', 'Обновить')}
+        ${act('tabs', 'i-sliders', 'Панель')}
         ${act('chat', 'i-chat', 'Чаты')}
         ${cb ? act('sync', 'i-cloud', cbState === 'ok' ? 'Синхр. ✓' : cbState === 'err' ? 'Синхр. ⚠' : 'Синхр.', 'st-' + cbState) : ''}
         ${th ? act('theme', 'i-moon', /светл/i.test(th.title) ? 'Светлая' : 'Тёмная') : ''}
@@ -135,43 +144,83 @@
   }
 
   // ---------- choose the bottom bar ----------
-  function editTabs() {
-    const all = lines(); let pick = tabs().map(([r]) => r);
-    const bg = document.createElement('div'); bg.className = 'mb-sheet-bg';
-    bg.innerHTML = `<div class="mb-sheet" role="dialog" aria-modal="true" aria-label="Нижняя панель"><div class="mb-grip" aria-hidden="true"></div>
-      <div class="mb-sh-top"><div class="mb-who-t"><b>Нижняя панель</b><small>Выберите ${N} раздела — по порядку нажатия</small></div>
+  // four places: tap a place, then the screen for it; ‹ › move it; saved at once with «Готово»
+  function editTabs(at = 0) {
+    if (document.querySelector('.mb-edit')) return;
+    const all = screens(); let pick = tabs().map(([r]) => r), cur = at < pick.length ? at : 0, q = '';
+    const bg = document.createElement('div'); bg.className = 'mb-sheet-bg mb-edit';
+    bg.innerHTML = `<div class="mb-sheet" role="dialog" aria-modal="true" aria-label="Нижняя панель"><div class="mb-stick"><div class="mb-grip" aria-hidden="true"></div>
+      <div class="mb-sh-top"><div class="mb-who-t"><b>Нижняя панель</b><small>Нажмите место, потом раздел для него</small></div>
         <button type="button" class="mb-x" data-a="close" aria-label="Закрыть">${svg('i-x')}</button></div>
-      <div class="mb-prev"></div><div class="mb-pick"></div>
-      <div class="mb-foot"><button type="button" data-a="reset">${svg('i-refresh')}<span>Как было</span></button><button type="button" class="main" data-a="save">Сохранить</button></div></div>`;
+      <div class="mb-prev"></div>
+      <div class="mb-mv"><button type="button" data-a="left" aria-label="Передвинуть влево">‹ Влево</button><button type="button" data-a="right" aria-label="Передвинуть вправо">Вправо ›</button><button type="button" data-a="reset">Как было</button><button type="button" class="main" data-a="save">Готово</button></div>
+      <input type="search" class="mb-q" placeholder="Найти раздел" aria-label="Найти раздел" autocomplete="off"></div>
+      <div class="mb-pick"></div></div>`;
     document.body.appendChild(bg); document.body.classList.add('mb-lock');
-    const close = () => { bg.classList.add('out'); document.body.classList.remove('mb-lock'); setTimeout(() => bg.remove(), 220); };
+    const close = () => { bg.classList.add('out'); document.body.classList.remove('mb-lock', 'mb-kb'); setTimeout(() => bg.remove(), 220); };
+    const low = s => s.toLowerCase().replace(/ё/g, 'е');
     const draw = () => {
-      bg.querySelector('.mb-prev').innerHTML = Array.from({ length: N }, (_, i) => pick[i]
-        ? `<span>${svg(pick[i])}<small>${ex(title(pick[i]))}</small></span>` : '<span class="empty"><small>—</small></span>').join('') + `<span>${svg('i-menu')}<small>Меню</small></span>`;
-      bg.querySelector('.mb-pick').innerHTML = all.map(x => { const i = pick.indexOf(x.r);
-        return `<button type="button" data-r="${x.r}" class="${i >= 0 ? 'on' : ''}" aria-pressed="${i >= 0}">${svg(x.r)}<span>${ex(x.t)}<small>${ex(x.top)}</small></span><b>${i >= 0 ? i + 1 : ''}</b></button>`; }).join('');
-      bg.querySelector('[data-a="save"]').disabled = pick.length !== N;
+      bg.querySelector('.mb-prev').innerHTML = pick.map((r, i) => `<button type="button" data-slot="${i}" class="${i === cur ? 'on' : ''}" aria-pressed="${i === cur}">${svg(r)}<small>${ex(title(r))}</small></button>`).join('') + `<span>${svg('i-menu')}<small>Меню</small></span>`;
+      bg.querySelector('[data-a="left"]').disabled = cur === 0; bg.querySelector('[data-a="right"]').disabled = cur === pick.length - 1;
+      const list = all.filter(x => !q || low(x.t + ' ' + x.top).includes(low(q)));
+      bg.querySelector('.mb-pick').innerHTML = list.map(x => { const i = pick.indexOf(x.r);
+        return `<button type="button" data-r="${x.r}" class="${i === cur ? 'on' : ''}${i >= 0 ? ' in' : ''}" aria-pressed="${i >= 0}">${svg(x.r)}<span>${ex(x.t)}<small>${ex(x.top)}</small></span>${i >= 0 ? `<b>${i + 1}</b>` : ''}</button>`; }).join('') || '<p class="mb-none">Такого раздела нет</p>';
     };
+    const move = d => { const j = cur + d; if (j < 0 || j >= pick.length) return; [pick[cur], pick[j]] = [pick[j], pick[cur]]; cur = j; draw(); };
+    bg.querySelector('.mb-q').oninput = e => { q = e.target.value.trim(); draw(); };
     bg.addEventListener('click', e => {
       if (e.target === bg) return close();
+      const s = e.target.closest('[data-slot]'); if (s) { cur = +s.dataset.slot; draw(); return; }
       const p = e.target.closest('[data-r]');
-      if (p) { const r = p.dataset.r; pick = pick.includes(r) ? pick.filter(x => x !== r) : pick.length < N ? [...pick, r] : pick; if (!pick.includes(r) && pick.length >= N && !p.classList.contains('on')) toast?.(`Можно ${N} раздела — сначала уберите один`); draw(); return; }
+      if (p) { const r = p.dataset.r, j = pick.indexOf(r); if (j >= 0) pick[j] = pick[cur]; pick[cur] = r; draw(); return; } // already in the bar: the two change places
       const a = e.target.closest('[data-a]')?.dataset.a;
-      if (a === 'close') close();
-      else if (a === 'reset') { pick = defaults().filter(r => all.some(x => x.r === r)); draw(); }
-      else if (a === 'save' && pick.length === N) { save(pick); close(); if (typeof render === 'function') render(); toast?.('Нижняя панель обновлена'); }
+      if (a === 'close') close(); else if (a === 'left') move(-1); else if (a === 'right') move(1);
+      else if (a === 'reset') { pick = defaults().filter(r => all.some(x => x.r === r)); for (const x of all) if (pick.length < N && !pick.includes(x.r)) pick.push(x.r); cur = 0; draw(); }
+      else if (a === 'save') { save(pick); close(); drawBar(); if (typeof toast === 'function') toast('Нижняя панель обновлена'); }
     });
     draw();
   }
+  // only the bar is drawn again: the open page keeps its place and what was typed in it
+  function drawBar() {
+    const bar = document.querySelector('.tabbar'), more = document.getElementById('tbMore'); if (!bar || !more) return;
+    bar.querySelectorAll('a[data-r]').forEach(a => a.remove());
+    more.insertAdjacentHTML('beforebegin', tabs().map(([r, t]) => `<a href="#/${r}" data-r="${r}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icon(r)}"/></svg><span>${ex(t)}</span></a>`).join(''));
+    light(); markMore();
+  }
+  // the open screen lights its own button; a screen that is not in the bar lights the button of its section
+  function light() {
+    const name = cur(), links = [...document.querySelectorAll('.tabbar a[data-r]')], exact = links.find(a => a.dataset.r === name);
+    const hub = (window.HUBS || []).find(h => h.some(([r]) => r === name)), one = exact || links.find(a => hub?.some(([r]) => r === a.dataset.r) && lines().some(x => x.r === a.dataset.r));
+    links.forEach(a => a.classList.toggle('on', a === one));
+  }
+  // hold a button of the bar — choose what stands there
+  let hold = 0, held = false;
+  document.addEventListener('touchstart', e => { const a = e.target.closest?.('.tabbar a[data-r]'); held = false; clearTimeout(hold); if (!a) return;
+    hold = setTimeout(() => { held = true; navigator.vibrate?.(12); editTabs([...document.querySelectorAll('.tabbar a[data-r]')].indexOf(a)); }, 550); }, { passive: true });
+  for (const ev of ['touchend', 'touchmove', 'touchcancel']) document.addEventListener(ev, () => clearTimeout(hold), { passive: true });
+  document.addEventListener('contextmenu', e => { if (PHONE() && e.target.closest?.('.tabbar')) e.preventDefault(); });
+  document.addEventListener('click', e => { if (held) { held = false; if (e.target.closest?.('.tabbar, .mb-edit')) { e.preventDefault(); e.stopPropagation(); } } }, true);
 
   // ---------- behaviour ----------
   // «Меню» lights up when the open page is not one of the four
   const markMore = () => setTimeout(() => {
+    light();
     const more = document.getElementById('tbMore'); if (!more) return;
     more.classList.toggle('on', !document.querySelector('.tabbar a[data-r].on'));
     hubFade();
   }, 0);
   addEventListener('hashchange', () => { closeSheet(); markMore(); });
+
+  // the top bar and the section tabs already say where you are: the same title is not repeated under them;
+  // a long description takes two lines, a tap opens it whole
+  function tidy() {
+    if (!PHONE()) return; const page = document.getElementById('page'), h = page?.querySelector('.page-head h2'); if (!h) return;
+    const k = s => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim(), t = k(h.textContent);
+    const same = t === k(document.getElementById('crumb')?.textContent) || t === k(document.querySelector('#hubtabs:not([hidden]) a.on')?.textContent);
+    if (h.classList.contains('mb-same') !== same) h.classList.toggle('mb-same', same);
+  }
+
+  document.addEventListener('click', e => { const s = PHONE() && e.target.closest?.('.page-head .sub, .ph .sub'); if (s && !e.target.closest('a, button, select, input, [data-client], [data-agent]')) s.classList.toggle('mb-open'); });
 
   // hub tabs: a soft edge shows there are more tabs to the right / left
   function hubFade() {
@@ -211,9 +260,10 @@
       markMore();
     };
     new MutationObserver(deco).observe(app, { childList: true });
+    let tq = 0; new MutationObserver(() => { if (!tq) tq = requestAnimationFrame(() => { tq = 0; tidy(); }); }).observe(app, { childList: true, subtree: true });
     document.addEventListener('cloud-status', deco); addEventListener('hashchange', deco);
     deco(); // the frame may already be drawn before this page event
   });
 
-  window.MOB = { tabs, sheet, icon, editTabs };
+  window.MOB = { tabs, sheet, icon, editTabs, light };
 })();

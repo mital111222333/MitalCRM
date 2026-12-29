@@ -429,7 +429,7 @@ window.CLOUD = (() => {
         if (!known && !localEmpty) return showConflict(remote); // first connection on a device that already has its own data
         await adopt(remote, quiet); setStatus('ok');
         window.LINKO_AUTO?.check();
-      } catch (e) { setStatus('error', e.message); if (!quiet) toast('Синхронизация: ' + e.message); }
+      } catch (e) { setStatus('error', e.message); if (!quiet && typeof toast === 'function') toast('Синхронизация: ' + e.message); }
       finally { busy = null; later(); }
     })();
     return busy;

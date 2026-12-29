@@ -3,6 +3,8 @@
 // solid hairline grid, 4px rounded data-end, 2px gaps between touching fills, legend for >= 2 series, text never wears the data color,
 // every chart carries a hidden table twin (toggled by the "Таблица" button) and hover tooltips (data-tip, handled in ui.js).
 const CH = {
+  // the drawing is scaled to the panel: on the phone it is made as narrow as the screen, or the axis texts shrink to 4 px
+  phone: () => typeof matchMedia === 'function' && matchMedia('screen and (max-width: 640px)').matches,
   colors: ['var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)', 'var(--c5)', 'var(--c6)', 'var(--c7)', 'var(--c8)'],
   compact(n) {
     const a = Math.abs(n), s = n < 0 ? '−' : '';
@@ -34,12 +36,12 @@ const CH = {
   // labels: x labels; series: [{name, color, values}]. Lines 2px, first series gets a 10% wash; crosshair + tooltip on hover.
   area(labels, series, { height = 250, fmt = CH.full, unit = '', fill = true } = {}) {
     if (!labels.length) return '<div class="empty">Нет данных за период</div>';
-    const W = 720, H = height, L = 50, R = 18, T = 14, B = 28, n = labels.length;
+    const W = CH.phone() ? 360 : 720, H = height, L = 50, R = 18, T = 14, B = 28, n = labels.length;
     const { max, ticks } = CH.ticks(Math.max(...series.flatMap(s => s.values), 0));
     const x = i => (n === 1 ? (L + W - R) / 2 : L + i * (W - L - R) / (n - 1)), y = v => H - B - v / max * (H - T - B);
     const grid = ticks.map(v => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="${v === 0 ? 'var(--axis)' : 'var(--grid)'}" stroke-width="1"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end" class="axis">${CH.compact(v)}</text>`).join('');
-    const step = Math.ceil(n / 9);
-    const xl = labels.map((l, i) => (i % step === 0 || i === n - 1 ? `<text x="${x(i)}" y="${H - 8}" text-anchor="${i === 0 && n > 1 ? 'start' : i === n - 1 && n > 1 ? 'end' : 'middle'}" class="axis">${CH.esc(l)}</text>` : '')).join('');
+    const step = Math.ceil(n / (W < 500 ? 5 : 9));
+    const xl = labels.map((l, i) => (i === n - 1 || (i % step === 0 && n - 1 - i >= step * 0.7) ? `<text x="${x(i)}" y="${H - 8}" text-anchor="${i === 0 && n > 1 ? 'start' : i === n - 1 && n > 1 ? 'end' : 'middle'}" class="axis">${CH.esc(l)}</text>` : '')).join('');
     const paths = series.map((s, si) => {
       const pts = s.values.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
       const last = s.values.length - 1;
@@ -55,12 +57,12 @@ const CH = {
   // groups: [{label, values:[...]}], series: [{name,color}]. Grouped (or stacked) columns <= 24px thick, 4px round top.
   columns(groups, series, { height = 240, fmt = CH.full, stacked = false } = {}) {
     if (!groups.length) return '<div class="empty">Нет данных за период</div>';
-    const W = 720, H = height, L = 50, R = 12, T = 14, B = 30, n = groups.length, slot = (W - L - R) / n;
+    const W = CH.phone() ? 360 : 720, H = height, L = 50, R = 12, T = 14, B = 30, n = groups.length, slot = (W - L - R) / n;
     const tot = g => (stacked ? g.values.reduce((a, v) => a + v, 0) : Math.max(...g.values));
     const { max, ticks } = CH.ticks(Math.max(...groups.map(tot), 0));
-    const y = v => H - B - v / max * (H - T - B), k = series.length, bw = Math.min(24, (slot * 0.7) / (stacked ? 1 : k) - (stacked ? 0 : 2));
+    const y = v => H - B - v / max * (H - T - B), k = series.length, bw = Math.max(1.5, Math.min(24, (slot * 0.7) / (stacked ? 1 : k) - (stacked ? 0 : 2)));
     const grid = ticks.map(v => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="${v === 0 ? 'var(--axis)' : 'var(--grid)'}"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end" class="axis">${CH.compact(v)}</text>`).join('');
-    const step = Math.ceil(n / 10);
+    const step = Math.ceil(n / (W < 500 ? 5 : 10));
     const marks = groups.map((g, i) => {
       const cx = L + slot * i + slot / 2, tip = CH.tip(CH.tipRows(g.label, series.map((s, j) => ({ name: s.name, value: fmt(g.values[j]), color: s.color }))));
       let bars = '', acc = 0;
@@ -69,7 +71,7 @@ const CH = {
         if (stacked) { const top = y(acc + v); bars += `<path d="${CH.barPath(cx - bw / 2, top, bw, h - 2, j === g.values.length - 1 ? 4 : 0)}" fill="${series[j].color}"/>`; acc += v; }
         else { const bx = cx - (k * (bw + 2)) / 2 + j * (bw + 2); bars += `<path d="${CH.barPath(bx, y(v), bw, h)}" fill="${series[j].color}"/>`; }
       });
-      return `<g${tip}>${bars}<rect x="${L + slot * i}" y="${T}" width="${slot}" height="${H - T - B}" fill="transparent"/>${i % step === 0 || i === n - 1 ? `<text x="${cx}" y="${H - 10}" text-anchor="middle" class="axis">${CH.esc(g.label)}</text>` : ''}</g>`;
+      return `<g${tip}>${bars}<rect x="${L + slot * i}" y="${T}" width="${slot}" height="${H - T - B}" fill="transparent"/>${i === n - 1 || (i % step === 0 && n - 1 - i >= step * 0.7) ? `<text x="${cx}" y="${H - 10}" text-anchor="middle" class="axis">${CH.esc(g.label)}</text>` : ''}</g>`;
     }).join('');
     const body = `${CH.legend(series)}<svg viewBox="0 0 ${W} ${H}" class="chart" role="img">${grid}${marks}</svg>`;
     return `<div class="chartview">${body}</div>` + CH.twinTable(['', ...series.map(s => s.name)], groups.map(g => [g.label, ...g.values.map(v => fmt(v))]));
@@ -138,12 +140,12 @@ const CH = {
 
   // stock bridge: opening -> +in -> -out -> closing
   bridge(open, inn, out, close, { unit = '' } = {}) {
-    const W = 560, H = 230, L = 14, R = 14, T = 26, B = 34, top = Math.max(open, open + inn, close, 1), y = v => H - B - v / top * (H - T - B);
+    const W = CH.phone() ? 360 : 560, H = 230, L = 14, R = 14, T = 26, B = 34, top = Math.max(open, open + inn, close, 1), y = v => H - B - v / top * (H - T - B);
     const cols = [
-      { name: 'Остаток на начало', from: 0, to: open, color: 'var(--c1)', val: CH.full(Math.round(open)) },
+      { name: CH.phone() ? 'Начало' : 'Остаток на начало', from: 0, to: open, color: 'var(--c1)', val: CH.full(Math.round(open)) },
       { name: 'Приход', from: open, to: open + inn, color: 'var(--c3)', val: '+' + CH.full(Math.round(inn)) },
       { name: 'Расход', from: open + inn - out, to: open + inn, color: 'var(--c2)', val: '−' + CH.full(Math.round(out)) },
-      { name: 'Остаток на конец', from: 0, to: close, color: 'var(--c1)', val: CH.full(Math.round(close)) },
+      { name: CH.phone() ? 'Конец' : 'Остаток на конец', from: 0, to: close, color: 'var(--c1)', val: CH.full(Math.round(close)) },
     ];
     const slot = (W - L - R) / 4, bw = 24;
     const marks = cols.map((c, i) => {

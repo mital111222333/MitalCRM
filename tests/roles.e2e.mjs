@@ -69,8 +69,8 @@ const browser = await pw.chromium.launch({ executablePath: CHROME, headless: tru
 let fails = 0;
 const ok = (c, m) => { if (c) console.log('ok -', m); else { fails++; console.log('NOT OK -', m); } };
 
-async function as(who, hash = '') {
-  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'block' });
+async function as(who, hash = '', phone = false) {
+  const ctx = await browser.newContext({ viewport: phone ? { width: 390, height: 844 } : { width: 1280, height: 900 }, serviceWorkers: 'block' });
   const page = await ctx.newPage(), errors = [];
   page.on('pageerror', e => errors.push(String(e.message)));
   await page.route(/cdn\.jsdelivr\.net\/npm\/@supabase/, r => r.fulfill({ contentType: 'text/javascript', body: STUB(who, JSON.stringify(DB)) }));
@@ -136,6 +136,21 @@ async function as(who, hash = '') {
   ok(!errors.length, 'no script errors for supervisor: ' + errors.join(' | '));
   await page.screenshot({ path: '/tmp/roles-sv-cloud.png', fullPage: true });
   await ctx.close();
+}
+
+// phone: the bottom bar is Пульс · Заказы · Лидеры · Долги, any screen can be put there, a wide table is cards
+{
+  const { page, ctx, errors } = await as('u-sv1', '#/field', true);
+  const bar = () => page.$$eval('.tabbar a[data-r]', a => a.map(x => x.dataset.r).join(' '));
+  ok(await bar() === 'field lxday leaders collect', 'phone bar: ' + await bar());
+  await page.click('#tbMore'); await page.waitForTimeout(400); await page.click('.mb-act[data-a=tabs]'); await page.waitForTimeout(500);
+  await page.click('[data-slot="3"]'); await page.click('.mb-pick [data-r=wcount]'); await page.click('[data-a=save]'); await page.waitForTimeout(400);
+  ok(await bar() === 'field lxday leaders wcount', 'a tab of a section can stand in the bar: ' + await bar());
+  await page.reload(); await page.waitForTimeout(2000); ok(await bar() === 'field lxday leaders wcount', 'the bar is remembered');
+  await ctx.close(); ok(!errors.length, 'no script errors on the phone: ' + errors.join(' | '));
+  const r = await as('u-rop', '#/country', true);
+  ok(await r.page.$('table.mb-cards') !== null && await r.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'wide tables are cards, the page does not slide sideways');
+  await r.page.click('.mb-sw'); ok(await r.page.$('table[data-mb="t"]:not(.mb-cards)') !== null, '«Таблица» brings the table back'); await r.ctx.close();
 }
 
 // agent and store keeper: sent to their cabinet

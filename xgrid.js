@@ -246,7 +246,7 @@ table.xgx tfoot td.xgx-t small{font-weight:400;color:var(--muted);margin-right:3
       const nf = Object.keys(S.f).length, sr = rows.filter(r => sel.has(r) && !r.tr.classList.contains('xgx-h'));
       let ss = '';
       if (sr.length) { const c = cols.find(x => x.kind === 'num' && x.dflt === 'sum') || cols.find(x => x.kind === 'num'); ss = ` · выделено <b>${sr.length}</b>${c ? ` · Σ «${esc(c.h)}»: <b>${fmt(sr.reduce((a, r) => a + (r.v[c.i].n || 0), 0))}</b>` : ''}`; }
-      bar.innerHTML = rows.length > 1 ? `<span>Строк: <b>${shown.length}</b>${shown.length !== rows.length ? ` из ${rows.length}` : ''}${ss}</span><span class="sp"></span>${nf || S.sort ? `<button data-a="reset" type="button">✕ Снять фильтры</button>` : ''}<button data-a="copy" type="button" title="Скопировать показанные (или выделенные) строки — вставьте в Excel через Ctrl+V">📋 Копировать</button><button data-a="xl" type="button" title="Скачать то, что сейчас показано, в Excel">⬇ Excel</button>` : '';
+      bar.innerHTML = rows.length > 1 ? `<span>Строк: <b>${shown.length}</b>${shown.length !== rows.length ? ` из ${rows.length}` : ''}${ss}</span><span class="sp"></span>${nf || S.sort ? `<button data-a="reset" type="button">✕ Снять фильтры</button>` : ''}${window.MOBT ? MOBT.button(t) : ''}<button data-a="copy" type="button" aria-label="Копировать" title="Скопировать показанные (или выделенные) строки — вставьте в Excel через Ctrl+V">📋<span class="xl-t"> Копировать</span></button><button data-a="xl" type="button" title="Скачать то, что сейчас показано, в Excel">⬇ Excel</button>` : (window.MOBT ? MOBT.button(t) : '');
     };
     const tsv = list => [heads, ...list.map(r => r.v.map((x, i) => (cols[i].kind === 'num' && x.n !== null ? String(x.n).replace('.', ',') : x.s)))].map(l => l.map(v => String(v).replace(/[\t\n]/g, ' ')).join('\t')).join('\n');
     const copy = async () => {
@@ -265,6 +265,7 @@ table.xgx tfoot td.xgx-t small{font-weight:400;color:var(--muted);margin-right:3
       XL.download(`${title.slice(0, 60)}-${stamp}`, { name: title.slice(0, 31), cols: xc, rows: data, totals: list.length > 1 });
     };
     bar.onclick = e => {
+      if (e.target.closest('[data-mbv]')) return MOBT.toggle(t); // phone: cards ↔ table (mobtab.js)
       const a = e.target.closest('[data-a]')?.dataset.a;
       if (a === 'reset') { S.f = {}; S.sort = null; apply(); } else if (a === 'copy') copy(); else if (a === 'xl') toXl();
     };
@@ -383,7 +384,7 @@ table.xgx tfoot td.xgx-t small{font-weight:400;color:var(--muted);margin-right:3
     mo = new MutationObserver(() => { if (busy || pend) return; pend = requestAnimationFrame(() => { pend = 0; if (t.isConnected) rebuild(); else mo.disconnect(); }); });
     rebuild();
     mo.observe(body, { childList: true, subtree: true, characterData: true });
-    t._xgx = { head, body, mo };
+    t._xgx = { head, body, mo, status };
   }
 
   // ---------- watch the whole app ----------

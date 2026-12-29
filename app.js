@@ -104,7 +104,7 @@ function render() {
     lxday: '<path d="M6 6h15l-2 8H7zM6 6 5 3H2M9 20a1 1 0 1 0 0-.1M18 20a1 1 0 1 0 0-.1"/>',
     agents: '<path d="M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm-7 10a7 7 0 0 1 14 0m1-10a3 3 0 1 0 0-6m2 16h3a6 6 0 0 0-4-5.6"/>',
   };
-  // phone bottom bar: the four sections chosen in «Меню → Настроить нижнюю панель» (mob.js), else the old set
+  // phone bottom bar: the four screens chosen in «Меню → Панель» (mob.js), else the old set
   const tab = (r, t) => `<a href="#/${r}" data-r="${r}"><svg viewBox="0 0 24 24" aria-hidden="true">${window.MOB ? `<path d="${MOB.icon(r)}"/>` : ICON[r]}</svg><span>${esc(t)}</span></a>`;
   const TABS = window.MOB ? MOB.tabs() : [['field', 'Пульс'], ['lxday', 'Заказы'], ['collect', 'Долги'], ['leaders', 'Лидеры']];
   const MORE = window.MOB ? '<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/>' : ICON.more;
@@ -137,6 +137,7 @@ function route() {
   const hub = (window.HUBS || []).find(h => h.some(x => x[0] === name)), inMenu = r => !!document.querySelector(`.sidenav a[data-r="${r}"]`);
   const head = hub ? (inMenu(name) ? name : (hub.find(x => inMenu(x[0])) || hub[0])[0]) : name; // the menu line this page belongs to
   document.querySelectorAll('.sidenav a, .tabbar a[data-r]').forEach(x => x.classList.toggle('on', x.dataset.r === head || x.dataset.r === name));
+  window.MOB?.light();
   const cur = document.querySelector(`.sidenav a[data-r="${head}"]`), cr = document.getElementById('crumb');
   if (cr) cr.textContent = cur ? cur.textContent : '';
   const ht = document.getElementById('hubtabs');
